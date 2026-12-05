@@ -26,9 +26,9 @@ func lookup(ctx context.Context, dst netip.Addr, zone int, opts LookupOptions) (
 		return Path{}, nil
 	}
 	p := Path{InterfaceIndex: m.index, Interface: interfaceName(m.index)}
-	if m.flags&syscall.RTF_IFSCOPE != 0 {
-		p.Domain = uint32(m.index) //nolint:gosec // G115: a 16-bit index.
-	}
+	// No Domain: RTF_IFSCOPE marks the route the lookup matched, and a
+	// scoped clone appears for the same path once a socket connects
+	// through it, so the flag changes while the path does not.
 	if m.flags&syscall.RTF_GATEWAY != 0 {
 		p.NextHop = sockAddr(m.addrs[syscall.RTAX_GATEWAY], netip.Addr{})
 	}

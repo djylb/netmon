@@ -18,8 +18,9 @@ type Path struct {
 	NextHop        netip.Addr
 	Source         netip.Addr
 	InterfaceIndex int
-	// Domain is the routing table (Linux), the interface scope of a
-	// scoped route (macOS) or the compartment (Windows); 0 when unknown.
+	// Domain is the routing table (Linux) or the compartment (Windows);
+	// 0 elsewhere and when unknown. It is part of the path's identity:
+	// it changes only when the path does.
 	Domain uint32
 }
 
