@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -31,6 +32,9 @@ func Lookup(ctx context.Context, dst netip.Addr, opts LookupOptions) (Path, erro
 	zone := 0
 	if name := dst.Zone(); name != "" {
 		ifc, err := net.InterfaceByName(name)
+		if index, convErr := strconv.Atoi(name); err != nil && convErr == nil {
+			ifc, err = net.InterfaceByIndex(index) // a numeric zone
+		}
 		if err != nil {
 			return Path{}, err
 		}

@@ -192,18 +192,27 @@ func nextHops(b []byte, domain uint32) []Path {
 		if size < sizeofRtNexthop || size > len(b) {
 			break
 		}
+		const deadOrDown = 0x1 | 0x10 // RTNH_F_DEAD, RTNH_F_LINKDOWN
+		usable := b[2]&deadOrDown == 0
 		hop := Path{InterfaceIndex: int(int32(binary.NativeEndian.Uint32(b[4:]))), Domain: domain} //nolint:gosec // G115: the kernel's int ifindex.
 		for rest := b[sizeofRtNexthop:size]; len(rest) >= syscall.SizeofRtAttr; {
 			l := int(binary.NativeEndian.Uint16(rest))
 			if l < syscall.SizeofRtAttr || l > len(rest) {
 				break
 			}
-			if binary.NativeEndian.Uint16(rest[2:]) == syscall.RTA_GATEWAY {
-				hop.NextHop, _ = netip.AddrFromSlice(rest[syscall.SizeofRtAttr:l])
+			switch value := rest[syscall.SizeofRtAttr:l]; binary.NativeEndian.Uint16(rest[2:]) {
+			case syscall.RTA_GATEWAY:
+				hop.NextHop, _ = netip.AddrFromSlice(value)
+			case rtaVia:
+				if len(value) > 2 {
+					hop.NextHop, _ = netip.AddrFromSlice(value[2:]) // struct rtvia starts with the family
+				}
 			}
 			rest = rest[min((l+3)&^3, len(rest)):]
 		}
-		hops = append(hops, hop)
+		if usable {
+			hops = append(hops, hop)
+		}
 		b = b[min((size+3)&^3, len(b)):]
 	}
 	return hops
