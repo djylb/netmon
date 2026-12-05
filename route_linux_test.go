@@ -103,6 +103,7 @@ func TestRouteRequestReply(t *testing.T) {
 	if err != nil || len(ms) != 1 || ms[0].Header.Type != syscall.RTM_GETROUTE || ms[0].Data[0] != syscall.AF_INET {
 		t.Fatalf("request %v %v", ms, err)
 	}
+	ms[0].Header.Type = syscall.RTM_NEWROUTE // the attribute parser accepts route messages by this type
 	as, err := syscall.ParseNetlinkRouteAttr(&ms[0])
 	if err != nil || len(as) != 2 || as[1].Attr.Type != rtaMark || attrUint32(as[1].Value) != 7 {
 		t.Fatalf("request attributes %v %v", as, err)
