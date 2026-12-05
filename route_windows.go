@@ -99,7 +99,7 @@ func bestRoute(dst netip.Addr, zone int) (Path, error) {
 	defer runtime.UnlockOSThread()
 	domain, _, _ := procThreadCompartment.Call()
 	addr := toSockaddr(dst)
-	if dst.Is6() && zone > 0 && zone <= math.MaxUint32 {
+	if dst.Is6() && zone > 0 && uint64(zone) <= math.MaxUint32 {
 		binary.NativeEndian.PutUint32(addr.data[20:], uint32(zone)) // sin6_scope_id
 	}
 	var index uint32

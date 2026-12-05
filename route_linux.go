@@ -81,7 +81,7 @@ func routeRequest(dst netip.Addr, zone int, mark uint32) []byte {
 		binary.NativeEndian.PutUint32(req[24:28], rtmLookupTable)
 	}
 	req = appendAttr(req, syscall.RTA_DST, dst.AsSlice())
-	if zone > 0 && zone <= math.MaxUint32 {
+	if zone > 0 && uint64(zone) <= math.MaxUint32 {
 		req = appendAttr(req, syscall.RTA_OIF, binary.NativeEndian.AppendUint32(nil, uint32(zone)))
 	}
 	if mark != 0 {

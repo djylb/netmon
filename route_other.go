@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func lookup(ctx context.Context, dst netip.Addr, opts LookupOptions) (Path, error) {
+func lookup(ctx context.Context, dst netip.Addr, _ int, opts LookupOptions) (Path, error) {
 	return Path{Source: probeSource(ctx, dst, opts.Control)}, nil
 }
 
