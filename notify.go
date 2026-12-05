@@ -24,8 +24,9 @@ type NotifyOptions struct {
 // "compare again", not "something changed".
 //
 // Notify returns an error wrapping errors.ErrUnsupported on platforms
-// without change notifications (other than Linux, macOS and Windows);
-// poll there instead, as Watch does. Stop waits for the notifier to end
+// without change notifications (other than Linux, macOS, Windows and the
+// BSDs), and an error where the system denies the subscription (Android 11
+// and later to ordinary apps); poll there instead, as Watch does. Stop waits for the notifier to end
 // and may be called more than once.
 func Notify(c chan<- struct{}, opts NotifyOptions) (func(), error) {
 	return notify(c, opts)

@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin || dragonfly || freebsd || netbsd || openbsd
 
 package netmon
 
@@ -25,7 +25,7 @@ func routeChange(b []byte) bool {
 		return false
 	}
 	switch b[3] { // rt_msghdr: msglen (2), version (1), type (1)
-	case syscall.RTM_ADD, syscall.RTM_DELETE, syscall.RTM_CHANGE, syscall.RTM_NEWADDR, syscall.RTM_DELADDR, syscall.RTM_IFINFO:
+	case syscall.RTM_ADD, syscall.RTM_DELETE, syscall.RTM_CHANGE, syscall.RTM_NEWADDR, syscall.RTM_DELADDR, syscall.RTM_IFINFO, rtmInterface:
 		return true
 	}
 	return false

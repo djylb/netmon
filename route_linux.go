@@ -27,7 +27,7 @@ const (
 )
 
 func lookup(ctx context.Context, dst netip.Addr, zone int, opts LookupOptions) (Path, error) {
-	m, err := lookupRoute(zoneless(dst), zone, opts.Mark)
+	m, err := lookupRoute(dst.WithZone(""), zone, opts.Mark)
 	if err != nil {
 		if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.EACCES) {
 			return Path{}, nil
@@ -104,15 +104,23 @@ func routeReply(b []byte) (syscall.NetlinkMessage, error) {
 	case m.Header.Type == syscall.RTM_NEWROUTE && len(m.Data) >= syscall.SizeofRtMsg:
 		return m, nil
 	case m.Header.Type == syscall.NLMSG_ERROR && len(m.Data) >= 4:
-		// The kernel sends errno as a negative, two's-complement int32.
-		code := uint32(0) - binary.NativeEndian.Uint32(m.Data[:4])
-		if code == 0 || code > math.MaxInt32 {
-			return syscall.NetlinkMessage{}, syscall.EINVAL
-		}
-		return syscall.NetlinkMessage{}, syscall.Errno(code)
+		return syscall.NetlinkMessage{}, netlinkError(m.Data)
 	default:
 		return syscall.NetlinkMessage{}, syscall.EINVAL
 	}
+}
+
+// netlinkError is the error of an NLMSG_ERROR message: the kernel sends
+// errno as a negative, two's-complement int32.
+func netlinkError(data []byte) error {
+	if len(data) < 4 {
+		return syscall.EINVAL
+	}
+	code := uint32(0) - binary.NativeEndian.Uint32(data[:4])
+	if code == 0 || code > math.MaxInt32 {
+		return syscall.EINVAL
+	}
+	return syscall.Errno(code)
 }
 
 func appendAttr(b []byte, kind uint16, v []byte) []byte {
@@ -238,11 +246,7 @@ func dump(kind int) ([]syscall.NetlinkMessage, error) {
 }
 
 func dumpOnce(kind int) ([]syscall.NetlinkMessage, error) {
-	raw, err := syscall.NetlinkRIB(kind, syscall.AF_UNSPEC)
-	if err != nil {
-		return nil, err
-	}
-	ms, err := syscall.ParseNetlinkMessage(raw)
+	ms, err := netlinkDump(kind)
 	if err != nil {
 		return nil, err
 	}

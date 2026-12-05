@@ -56,9 +56,6 @@ func scoped(a netip.Addr, iface string) netip.Addr {
 	return a
 }
 
-// zoneless is a without its zone, as a kernel takes it.
-func zoneless(a netip.Addr) netip.Addr { return a.WithZone("") }
-
 // probeSource is the source address the host selects for dst, from a
 // connected UDP socket. Connecting sends no packet.
 func probeSource(ctx context.Context, dst netip.Addr, control Control) netip.Addr {
@@ -81,30 +78,38 @@ func interfaceName(index int) string {
 	if ifc, err := net.InterfaceByIndex(index); err == nil {
 		return ifc.Name
 	}
+	ifaces, _ := interfacesFallback()
+	for _, ifc := range ifaces {
+		if ifc.Index == index {
+			return ifc.Name
+		}
+	}
 	return ""
 }
 
-// Addresses lists the addresses assigned to ifaces (every interface when
-// ifaces is nil), ordered by interface index and prefix. An error means
-// the list is incomplete.
-func Addresses(ifaces []net.Interface) ([]Address, error) {
-	if ifaces == nil {
-		var err error
-		if ifaces, err = net.Interfaces(); err != nil {
-			return nil, err
+// Interfaces lists the host's interfaces as net.Interfaces does. Where the
+// system refuses that listing (Android 11 and later to ordinary apps, some
+// Linux sandboxes) it lists, from the addresses, the interfaces that have
+// one: each is reported up, with the loopback and point-to-point flags its
+// addresses show and the name of its IPv4 label (an IPv6-only interface
+// has none).
+func Interfaces() ([]net.Interface, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		if fallback, ferr := interfacesFallback(); ferr == nil {
+			return fallback, nil
 		}
 	}
-	var out []Address
-	for _, ifc := range ifaces {
-		as, err := ifc.Addrs()
-		if err != nil {
-			return nil, err
-		}
-		for _, a := range as {
-			if p, err := netip.ParsePrefix(a.String()); err == nil {
-				out = append(out, Address{Prefix: p, InterfaceIndex: ifc.Index})
-			}
-		}
+	return ifaces, err
+}
+
+// Addresses lists the addresses assigned to ifaces (every interface of
+// Interfaces when ifaces is nil), ordered by interface index and prefix.
+// An error means the list is incomplete.
+func Addresses(ifaces []net.Interface) ([]Address, error) {
+	out, err := addresses(ifaces)
+	if err != nil {
+		return nil, err
 	}
 	slices.SortFunc(out, func(a, b Address) int {
 		return cmp.Or(cmp.Compare(a.InterfaceIndex, b.InterfaceIndex), a.Prefix.Compare(b.Prefix))
@@ -159,13 +164,13 @@ func Egresses() ([]string, error) {
 }
 
 // AddressDetails lists the addresses of ifaces (every interface when
-// ifaces is nil) with their lifetimes and origin, as far as the platform
+// ifaces is nil, as Interfaces lists them) with their lifetimes and origin, as far as the platform
 // reports them; remaining lifetimes are converted to deadlines relative
 // to now. The order is that of Addresses.
 func AddressDetails(now time.Time, ifaces []net.Interface) ([]AddressInfo, error) {
 	if ifaces == nil {
 		var err error
-		if ifaces, err = net.Interfaces(); err != nil {
+		if ifaces, err = Interfaces(); err != nil {
 			return nil, err
 		}
 	}

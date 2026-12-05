@@ -74,7 +74,7 @@ type mibRoute struct {
 }
 
 func lookup(ctx context.Context, dst netip.Addr, zone int, opts LookupOptions) (Path, error) {
-	p, err := bestRoute(zoneless(dst), zone)
+	p, err := bestRoute(dst.WithZone(""), zone)
 	if err != nil {
 		const (
 			errorNotFound           = 1168

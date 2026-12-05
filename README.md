@@ -1,9 +1,9 @@
 # netmon
 
-Watch the host's network and steer sockets through it, on Linux, macOS and Windows. Standard library only (plus an injectable clock).
+Watch the host's network and steer sockets through it, on Linux (including Android), macOS, Windows and FreeBSD, OpenBSD, NetBSD and DragonFly. Standard library only (plus an injectable clock).
 
-- **Change awareness.** `Notify` signals a channel when interfaces, addresses or routes change (rtnetlink, the routing socket, IP Helper callbacks). `Watch` combines those signals with a fallback poll, caller deadlines and system sleep detection into one sequence of checks.
-- **State.** `Lookup` returns the path the host selects for a destination (interface, next hop, source address). `Addresses`, `AddressDetails` (with lifetimes and origin), `Routes` (specific main-table routes), `DefaultRoutes` and `Egresses` read the rest.
+- **Change awareness.** `Notify` signals a channel when interfaces, addresses or routes change (rtnetlink, the BSD routing socket, IP Helper callbacks). `Watch` combines those signals with a fallback poll, caller deadlines and system sleep detection into one sequence of checks.
+- **State.** `Interfaces` lists the interfaces, also where the standard library's listing is refused (Android 11 and later). `Lookup` returns the path the host selects for a destination (interface, next hop, source address). `Addresses`, `AddressDetails` (with lifetimes and origin), `Routes` (specific main-table routes), `DefaultRoutes` and `Egresses` read the rest.
 - **Sockets.** `BindInterface` and `Mark` return `net.Dialer` controls that send through a chosen interface or set a Linux firewall mark. `JoinControls` chains them with your own.
 
 ## Use
@@ -48,6 +48,10 @@ for _, name := range egresses {
 - `Addresses(ifaces)` lists assigned addresses with prefix lengths (all interfaces for `nil`). `AddressDetails(now, ifaces)` adds preferred and valid lifetimes, origin (manual, DHCP, router advertisement) and a kernel revision; tentative, duplicate and temporary addresses are left out.
 - `Routes()` lists specific main-table routes with their interface, whether they are on-link, and whether they are connected or static. `DefaultRoutes()` lists default routes, IPv4 first, by metric; `InterfaceID` is a rename-proof identifier where the platform has one. `Egresses()` lists the interfaces with a default route through a gateway.
 - `BindInterface(name) (Control, error)`, `Mark(mark) Control` and `JoinControls(...Control) Control` build `net.Dialer.Control` functions. `Mark` needs `CAP_NET_ADMIN`; without it the control fails with `syscall.EPERM`.
+
+- `Interfaces()` is `net.Interfaces`, except where the system refuses it (Android 11 and later to ordinary apps, some Linux sandboxes): there it lists the interfaces that have an address, from an address dump, up, with the loopback and point-to-point flags their addresses show and their IPv4 label as name.
+
+Platform coverage: route reading and notifications on Linux, macOS, Windows and the BSDs; route `Lookup` and `AddressDetails` on Linux, macOS and Windows (elsewhere `Lookup` reports the source address only). On Android 11 and later an app may not subscribe to rtnetlink, so `Notify` fails and `Watch` polls; the readers use unbound netlink dumps, which Android allows.
 
 Functions a platform cannot support return an error wrapping `errors.ErrUnsupported`.
 

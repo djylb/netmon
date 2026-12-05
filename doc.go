@@ -1,13 +1,15 @@
 // Package netmon observes the host's network and steers sockets through
-// it, on Linux, macOS and Windows, with the standard library only.
+// it, on Linux (including Android), macOS, Windows and the BSDs, with the
+// standard library only.
 //
 // Change awareness: Notify signals a channel when interfaces, addresses or
-// routes change (rtnetlink, the routing socket, IP Helper callbacks), and
+// routes change (rtnetlink, the BSD routing socket, IP Helper callbacks), and
 // Watch turns those signals, a fallback poll, caller deadlines and system
 // sleep detection into a single sequence of checks.
 //
-// State: Lookup returns the path the host selects for a destination,
-// Addresses and AddressDetails the assigned addresses (the latter with
+// State: Interfaces lists the interfaces, also where the system refuses
+// the standard library's listing (Android 11 and later); Lookup returns the
+// path the host selects for a destination, Addresses and AddressDetails the assigned addresses (the latter with
 // lifetimes and origin), Routes the specific routes of the main table, and
 // DefaultRoutes and Egresses the default routes and their interfaces.
 //
