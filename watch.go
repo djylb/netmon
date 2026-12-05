@@ -20,6 +20,11 @@ type WatchOptions struct {
 	Kick <-chan struct{}
 	// InterfaceRemoved is passed to Notify.
 	InterfaceRemoved func(index int)
+	// Subscribe replaces Notify as the source of change signals, for
+	// example with the change callback of a mobile platform's network
+	// API, or with nothing in a test that drives Kick alone. Watch calls
+	// it once and calls the returned stop function before returning.
+	Subscribe func(c chan<- struct{}, opts NotifyOptions) (stop func(), err error)
 	// Poll is the interval of the fallback check, which catches lost
 	// or unavailable notifications and detects system sleep; not positive
 	// means DefaultPoll.
@@ -45,11 +50,15 @@ type Check struct {
 // ctx is done. Calls are sequential, on the caller's goroutine. A typical
 // check reads the state it needs, compares it with the previous reading
 // and returns the next time a known deadline (a lease, a lifetime)
-// expires. Without notifications Watch polls only.
+// expires. When subscribing fails (see Notify), Watch polls only.
 func Watch(ctx context.Context, opts WatchOptions, check func(Check) (next time.Time)) {
+	subscribe := opts.Subscribe
+	if subscribe == nil {
+		subscribe = Notify
+	}
 	changed := make(chan struct{}, 1)
 	// Subscribe before the first check so that no change is missed.
-	if stop, err := Notify(changed, NotifyOptions{InterfaceRemoved: opts.InterfaceRemoved}); err == nil {
+	if stop, err := subscribe(changed, NotifyOptions{InterfaceRemoved: opts.InterfaceRemoved}); err == nil && stop != nil {
 		defer stop()
 	}
 	watch(ctx, opts, changed, check)

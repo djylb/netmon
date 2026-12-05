@@ -62,11 +62,12 @@ func TestWatchTriggers(t *testing.T) {
 func TestWatchStops(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
-		calls := 0
+		calls, stopped := 0, false
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			watch(ctx, WatchOptions{Clock: timeshim.NewFake(time.Unix(0, 0))}, nil, func(Check) time.Time {
+			subscribe := func(chan<- struct{}, NotifyOptions) (func(), error) { return func() { stopped = true }, nil }
+			Watch(ctx, WatchOptions{Clock: timeshim.NewFake(time.Unix(0, 0)), Subscribe: subscribe}, func(Check) time.Time {
 				calls++
 				return time.Time{}
 			})
@@ -74,8 +75,8 @@ func TestWatchStops(t *testing.T) {
 		synctest.Wait()
 		cancel()
 		<-done
-		if calls != 1 {
-			t.Fatalf("%d checks", calls)
+		if calls != 1 || !stopped {
+			t.Fatalf("%d checks, stopped %v", calls, stopped)
 		}
 	})
 }
