@@ -25,25 +25,31 @@ func TestParseRoutesWindows(t *testing.T) {
 	ifaces := []net.Interface{
 		{Index: 5, Name: "Wi-Fi", Flags: net.FlagUp},
 		{Index: 7, Name: "Ethernet 2", Flags: net.FlagUp},
-		{Index: 9, Name: "Down", Flags: net.FlagUp},
+		{Index: 9, Name: "Down"},
+		{Index: 1, Name: "Loopback", Flags: net.FlagUp | net.FlagLoopback},
 	}
 	rows := []mibRoute{
-		route(2, 7, "0.0.0.0", 0, "192.0.2.1", 5),     // cost 35
-		route(1, 5, "0.0.0.0", 0, "192.0.2.1", 25),    // cost 35, ordered by persistent name
-		route(1, 5, "::", 0, "fe80::1", 1),            // cost 6
-		route(1, 5, "0.0.0.0", 0, "0.0.0.0", 100),     // on-link
-		route(3, 9, "0.0.0.0", 0, "192.0.2.9", 0),     // adapter down
-		route(4, 11, "0.0.0.0", 0, "192.0.2.10", 0),   // no adapter
-		route(1, 5, "192.0.2.0", 24, "0.0.0.0", 256),  // connected
-		route(2, 7, "10.0.0.0", 8, "192.0.2.254", 10), // via a gateway
+		route(2, 7, "0.0.0.0", 0, "192.0.2.1", 5),        // cost 35
+		route(1, 5, "0.0.0.0", 0, "192.0.2.1", 25),       // cost 35, ordered by persistent name
+		route(1, 5, "::", 0, "fe80::1", 1),               // cost 6
+		route(1, 5, "0.0.0.0", 0, "0.0.0.0", 100),        // on-link
+		route(3, 9, "0.0.0.0", 0, "192.0.2.9", 0),        // adapter down
+		route(4, 11, "0.0.0.0", 0, "192.0.2.10", 0),      // no adapter
+		route(1, 5, "192.0.2.0", 24, "0.0.0.0", 256),     // connected
+		route(2, 7, "10.0.0.0", 8, "192.0.2.254", 10),    // via a gateway
+		route(1, 5, "192.0.2.17", 32, "0.0.0.0", 256),    // the local address
+		route(1, 5, "224.0.0.0", 4, "0.0.0.0", 256),      // multicast
+		route(1, 1, "127.0.0.0", 8, "0.0.0.0", 256),      // loopback
+		route(3, 9, "198.51.100.0", 24, "0.0.0.0", 256),  // interface down
+		route(1, 5, "203.0.113.9", 32, "192.0.2.254", 1), // static host route
 	}
-	rows[6].protocol, rows[7].protocol = 2, 3
+	rows[6].protocol, rows[7].protocol, rows[8].protocol, rows[12].protocol = 2, 3, 2, 3
 	routes, defaults := parseRoutes(rows, adapters, ifaces)
 	want := []DefaultRoute{
-		{Interface: "Wi-Fi", InterfaceID: "{a}", Index: 5, Metric: 110},
-		{Gateway: netip.MustParseAddr("192.0.2.1"), Interface: "Wi-Fi", InterfaceID: "{a}", Index: 5, Metric: 35},
-		{Gateway: netip.MustParseAddr("fe80::1"), Interface: "Wi-Fi", InterfaceID: "{a}", Index: 5, Metric: 6, IPv6: true},
-		{Gateway: netip.MustParseAddr("192.0.2.1"), Interface: "Ethernet 2", InterfaceID: "{b}", Index: 7, Metric: 35},
+		{Interface: "Wi-Fi", InterfaceID: "{a}", InterfaceIndex: 5, Metric: 110},
+		{Gateway: netip.MustParseAddr("192.0.2.1"), Interface: "Wi-Fi", InterfaceID: "{a}", InterfaceIndex: 5, Metric: 35},
+		{Gateway: netip.MustParseAddr("fe80::1"), Interface: "Wi-Fi", InterfaceID: "{a}", InterfaceIndex: 5, Metric: 6, IPv6: true},
+		{Gateway: netip.MustParseAddr("192.0.2.1"), Interface: "Ethernet 2", InterfaceID: "{b}", InterfaceIndex: 7, Metric: 35},
 	}
 	if !slices.Equal(defaults, want) {
 		t.Errorf("defaults\n got %+v\nwant %+v", defaults, want)
@@ -55,6 +61,7 @@ func TestParseRoutesWindows(t *testing.T) {
 	wantRoutes := []Route{
 		{Prefix: netip.MustParsePrefix("10.0.0.0/8"), InterfaceIndex: 7, Origin: OriginStatic},
 		{Prefix: netip.MustParsePrefix("192.0.2.0/24"), InterfaceIndex: 5, OnLink: true, Origin: OriginConnected},
+		{Prefix: netip.MustParsePrefix("203.0.113.9/32"), InterfaceIndex: 5, Origin: OriginStatic},
 	}
 	if got := sortRoutes(routes); !slices.Equal(got, wantRoutes) {
 		t.Errorf("routes\n got %+v\nwant %+v", got, wantRoutes)
@@ -71,7 +78,9 @@ func TestParseAddressesWindows(t *testing.T) {
 		row("2001:db8::5", 64, 5, 4, 3, 0, 600),
 		row("2001:db8::6", 64, 5, 4, 1, 100, 100), // tentative
 		row("198.51.100.1", 24, 6, 1, 4, 1<<32-1, 1<<32-1),
+		row("2001:db8::7", 64, 5, 4, 4, 100, 100), // temporary, below
 	}
+	rows[len(rows)-1].suffixOrigin = 4
 	got := parseAddresses(rows, now, map[int]bool{5: true})
 	want := []AddressInfo{
 		{Prefix: netip.MustParsePrefix("192.0.2.5/24"), InterfaceIndex: 5, Origin: AddressDHCP,

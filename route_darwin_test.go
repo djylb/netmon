@@ -72,9 +72,9 @@ func TestParseRoutesDarwin(t *testing.T) {
 	}
 	routes, defaults := parseRoutes(parseRouteMessages(rib[1:]), name)
 	wantDefaults := []DefaultRoute{
-		{Gateway: netip.MustParseAddr("192.0.2.1"), Interface: "en0", Index: 2},
-		{Gateway: netip.MustParseAddr("198.51.100.1"), Interface: "en1", Index: 3, Metric: 1},
-		{Gateway: netip.MustParseAddr("fe80::1"), Interface: "en0", Index: 2, IPv6: true},
+		{Gateway: netip.MustParseAddr("192.0.2.1"), Interface: "en0", InterfaceIndex: 2},
+		{Gateway: netip.MustParseAddr("198.51.100.1"), Interface: "en1", InterfaceIndex: 3, Metric: 1},
+		{Gateway: netip.MustParseAddr("fe80::1"), Interface: "en0", InterfaceIndex: 2, IPv6: true},
 	}
 	if !slices.Equal(defaults, wantDefaults) {
 		t.Errorf("defaults\n got %+v\nwant %+v", defaults, wantDefaults)
@@ -103,7 +103,7 @@ func TestParseRouteMessagesTruncated(t *testing.T) {
 
 func TestGetRequest(t *testing.T) {
 	for _, dst := range []string{"192.0.2.1", "2001:db8::1"} {
-		b := getRequest(netip.MustParseAddr(dst), 7, 9)
+		b := getRequest(netip.MustParseAddr(dst), 0, 7, 9)
 		ms := parseRouteMessages(b)
 		if len(ms) != 1 || ms[0].typ != syscall.RTM_GET || ms[0].pid != 7 || ms[0].seq != 9 ||
 			sockAddr(ms[0].addrs[syscall.RTAX_DST], netip.Addr{}) != netip.MustParseAddr(dst) ||

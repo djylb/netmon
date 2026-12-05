@@ -9,7 +9,8 @@ import (
 )
 
 // watchSocket reads a routing socket and signals c for each message that
-// changed reports (each one when changed is nil). Closing a blocked socket
+// changed reports (each one when changed is nil). A read error ends the
+// reader after a last signal. Closing a blocked socket
 // from another thread need not wake the reader, so a receive timeout lets
 // it observe stop and close its own descriptor.
 func watchSocket(c chan<- struct{}, fd int, read func(int, []byte) (int, error), changed func([]byte) bool) (func(), error) {
@@ -39,6 +40,7 @@ func watchSocket(c chan<- struct{}, fd int, read func(int, []byte) (int, error),
 				signal(c) // messages were lost: compare anyway
 			case errors.Is(err, syscall.EAGAIN), errors.Is(err, syscall.EINTR):
 			default:
+				signal(c) // the notifier ends: compare once more
 				return
 			}
 		}

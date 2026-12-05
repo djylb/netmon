@@ -98,7 +98,7 @@ func checkNamespaceState(t *testing.T, ifc *net.Interface) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := DefaultRoute{Gateway: netip.MustParseAddr("192.0.2.1"), Interface: "nm0", InterfaceID: "nm0", Index: ifc.Index, Metric: 50}
+	want := DefaultRoute{Gateway: netip.MustParseAddr("192.0.2.1"), Interface: "nm0", InterfaceID: "nm0", InterfaceIndex: ifc.Index, Metric: 50}
 	if len(defaults) != 1 || defaults[0] != want {
 		t.Fatalf("defaults %+v", defaults)
 	}

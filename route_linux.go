@@ -26,8 +26,8 @@ const (
 	ifaProtoRA     = 2
 )
 
-func lookup(ctx context.Context, dst netip.Addr, opts LookupOptions) (Path, error) {
-	m, err := lookupRoute(dst, opts.Mark)
+func lookup(ctx context.Context, dst netip.Addr, zone int, opts LookupOptions) (Path, error) {
+	m, err := lookupRoute(zoneless(dst), zone, opts.Mark)
 	if err != nil {
 		if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.EACCES) {
 			return Path{}, nil
@@ -49,7 +49,7 @@ func lookup(ctx context.Context, dst netip.Addr, opts LookupOptions) (Path, erro
 	return p, nil
 }
 
-func lookupRoute(dst netip.Addr, mark uint32) (syscall.NetlinkMessage, error) {
+func lookupRoute(dst netip.Addr, zone int, mark uint32) (syscall.NetlinkMessage, error) {
 	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_ROUTE)
 	if err != nil {
 		return syscall.NetlinkMessage{}, err
@@ -59,7 +59,7 @@ func lookupRoute(dst netip.Addr, mark uint32) (syscall.NetlinkMessage, error) {
 	if err = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv); err != nil {
 		return syscall.NetlinkMessage{}, err
 	}
-	if err = syscall.Sendto(fd, routeRequest(dst, mark), 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
+	if err = syscall.Sendto(fd, routeRequest(dst, zone, mark), 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
 		return syscall.NetlinkMessage{}, err
 	}
 	var buf [4096]byte
@@ -73,7 +73,7 @@ func lookupRoute(dst netip.Addr, mark uint32) (syscall.NetlinkMessage, error) {
 	return routeReply(buf[:n])
 }
 
-func routeRequest(dst netip.Addr, mark uint32) []byte {
+func routeRequest(dst netip.Addr, zone int, mark uint32) []byte {
 	req := make([]byte, syscall.NLMSG_HDRLEN+syscall.SizeofRtMsg, 64)
 	req[16], req[17] = syscall.AF_INET6, 128
 	if dst.Is4() {
@@ -81,6 +81,9 @@ func routeRequest(dst netip.Addr, mark uint32) []byte {
 		binary.NativeEndian.PutUint32(req[24:28], rtmLookupTable)
 	}
 	req = appendAttr(req, syscall.RTA_DST, dst.AsSlice())
+	if zone > 0 && zone <= math.MaxUint32 {
+		req = appendAttr(req, syscall.RTA_OIF, binary.NativeEndian.AppendUint32(nil, uint32(zone)))
+	}
 	if mark != 0 {
 		req = appendAttr(req, rtaMark, binary.NativeEndian.AppendUint32(nil, mark))
 	}
@@ -127,6 +130,8 @@ func appendAttr(b []byte, kind uint16, v []byte) []byte {
 type route struct {
 	path   Path
 	prefix netip.Prefix
+	// hops are the next hops of a multipath route (RTA_MULTIPATH).
+	hops   []Path
 	metric uint32
 	onLink bool
 }
@@ -165,13 +170,43 @@ func decodeRoute(m syscall.NetlinkMessage) (route, error) {
 			if len(a.Value) > 2 {
 				r.path.NextHop, _ = netip.AddrFromSlice(a.Value[2:]) // struct rtvia starts with the family
 			}
-		case syscall.RTA_MULTIPATH, rtaEncapType, rtaEncap, rtaNHID:
+		case syscall.RTA_MULTIPATH:
+			r.onLink = false
+			r.hops = nextHops(a.Value, r.path.Domain)
+		case rtaEncapType, rtaEncap, rtaNHID:
 			r.onLink = false
 		case syscall.RTA_PREFSRC:
 			r.path.Source, _ = netip.AddrFromSlice(a.Value)
 		}
 	}
 	return r, nil
+}
+
+// nextHops decodes the struct rtnexthop entries of RTA_MULTIPATH, each
+// followed by its own attributes.
+func nextHops(b []byte, domain uint32) []Path {
+	const sizeofRtNexthop = 8 // len (2), flags, hops, ifindex (4)
+	var hops []Path
+	for len(b) >= sizeofRtNexthop {
+		size := int(binary.NativeEndian.Uint16(b))
+		if size < sizeofRtNexthop || size > len(b) {
+			break
+		}
+		hop := Path{InterfaceIndex: int(int32(binary.NativeEndian.Uint32(b[4:]))), Domain: domain} //nolint:gosec // G115: the kernel's int ifindex.
+		for rest := b[sizeofRtNexthop:size]; len(rest) >= syscall.SizeofRtAttr; {
+			l := int(binary.NativeEndian.Uint16(rest))
+			if l < syscall.SizeofRtAttr || l > len(rest) {
+				break
+			}
+			if binary.NativeEndian.Uint16(rest[2:]) == syscall.RTA_GATEWAY {
+				hop.NextHop, _ = netip.AddrFromSlice(rest[syscall.SizeofRtAttr:l])
+			}
+			rest = rest[min((l+3)&^3, len(rest)):]
+		}
+		hops = append(hops, hop)
+		b = b[min((size+3)&^3, len(b)):]
+	}
+	return hops
 }
 
 func attrUint32(b []byte) uint32 {
@@ -181,7 +216,19 @@ func attrUint32(b []byte) uint32 {
 	return binary.NativeEndian.Uint32(b[:4])
 }
 
+// dump reads a table, again when a change interrupted the dump.
 func dump(kind int) ([]syscall.NetlinkMessage, error) {
+	var err error
+	for range 3 {
+		var ms []syscall.NetlinkMessage
+		if ms, err = dumpOnce(kind); !errors.Is(err, syscall.EINTR) {
+			return ms, err
+		}
+	}
+	return nil, err
+}
+
+func dumpOnce(kind int) ([]syscall.NetlinkMessage, error) {
 	raw, err := syscall.NetlinkRIB(kind, syscall.AF_UNSPEC)
 	if err != nil {
 		return nil, err
@@ -223,9 +270,8 @@ func parseRoutes(ms []syscall.NetlinkMessage, name func(int) string) ([]Route, [
 			continue
 		}
 		if r.prefix.Bits() == 0 {
-			if m.Data[7] == syscall.RTN_UNICAST && r.path.InterfaceIndex > 0 {
-				defaults = append(defaults, DefaultRoute{Gateway: r.path.NextHop, Interface: name(r.path.InterfaceIndex),
-					Index: r.path.InterfaceIndex, Metric: r.metric, IPv6: m.Data[0] == syscall.AF_INET6})
+			if m.Data[7] == syscall.RTN_UNICAST {
+				defaults = appendDefaults(defaults, r, m.Data[0] == syscall.AF_INET6, name)
 			}
 			continue
 		}
@@ -239,6 +285,22 @@ func parseRoutes(ms []syscall.NetlinkMessage, name func(int) string) ([]Route, [
 		routes = append(routes, hr)
 	}
 	return routes, defaults, nil
+}
+
+// appendDefaults adds a default route, one per next hop of a multipath
+// route.
+func appendDefaults(defaults []DefaultRoute, r route, ipv6 bool, name func(int) string) []DefaultRoute {
+	hops := r.hops
+	if len(hops) == 0 {
+		hops = []Path{r.path}
+	}
+	for _, hop := range hops {
+		if hop.InterfaceIndex > 0 {
+			defaults = append(defaults, DefaultRoute{Gateway: hop.NextHop, Interface: name(hop.InterfaceIndex),
+				InterfaceIndex: hop.InterfaceIndex, Metric: r.metric, IPv6: ipv6})
+		}
+	}
+	return defaults
 }
 
 func addressDetails(now time.Time, ifaces []net.Interface) ([]AddressInfo, error) {

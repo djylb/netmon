@@ -51,8 +51,8 @@ func TestWatchSocket(t *testing.T) {
 	}
 	stop()
 	stop()
-	if n := len(c); n != 2 {
-		t.Fatalf("got %d signals, want one for ENOBUFS and one for a change", n)
+	if n := len(c); n != 3 {
+		t.Fatalf("got %d signals, want one for ENOBUFS, one for a change and one at the end", n)
 	}
 }
 

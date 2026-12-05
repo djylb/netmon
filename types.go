@@ -10,7 +10,8 @@ import (
 
 // Path is the route the host selects for one destination. Zero fields are
 // unknown or absent: an on-link route has no NextHop, and the zero Path
-// means there is no usable route.
+// means there is no usable route. IPv6 link-local addresses carry the
+// interface name as their zone.
 type Path struct {
 	// Interface and InterfaceIndex identify the output interface.
 	Interface      string
@@ -51,15 +52,16 @@ const (
 
 // DefaultRoute is a default route of the main routing table.
 type DefaultRoute struct {
-	// Gateway is the next hop; invalid for an on-link default route
-	// (for example over a point-to-point link).
+	// Gateway is the next hop, with the interface name as the zone of an
+	// IPv6 link-local address; invalid for an on-link default route (for
+	// example over a point-to-point link).
 	Gateway   netip.Addr
 	Interface string
 	// InterfaceID identifies the interface persistently where the
 	// platform has such a name (the Windows adapter GUID name, which
 	// survives renaming); elsewhere it is the interface name.
-	InterfaceID string
-	Index       int
+	InterfaceID    string
+	InterfaceIndex int
 	// IPv6 is set for the IPv6 default route (::/0).
 	IPv6 bool
 	// Metric orders the routes of one family; lower is preferred. On

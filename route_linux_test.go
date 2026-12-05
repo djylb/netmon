@@ -56,21 +56,25 @@ func TestParseRoutesLinux(t *testing.T) {
 		newRoute(v4, 32, local, syscall.RTPROT_KERNEL, syscall.RTN_LOCAL, attr{syscall.RTA_DST, ip("192.168.1.5")}, attr{syscall.RTA_OIF, u32(2)}),
 		newRoute(v4, 8, main, syscall.RTPROT_BOOT, syscall.RTN_BLACKHOLE, attr{syscall.RTA_DST, ip("10.0.0.0")}),
 		cloned,
+		newRoute(v6, 0, main, syscall.RTPROT_STATIC, uni, attr{syscall.RTA_PRIORITY, u32(5)}, attr{syscall.RTA_MULTIPATH, append(
+			rtnexthop(2, attr{syscall.RTA_GATEWAY, ip("fe80::a")}), rtnexthop(4)...)}),
 	}
 	routes, defaults, err := parseRoutes(ms, name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantDefaults := []DefaultRoute{
-		{Gateway: netip.MustParseAddr("192.168.1.1"), Interface: "eth0", Index: 2, Metric: 600},
-		{Gateway: netip.MustParseAddr("192.168.8.1"), Interface: "wlan0", Index: 3, Metric: 100},
-		{Interface: "ppp0", Index: 4, Metric: 700},
-		{Gateway: netip.MustParseAddr("fe80::1"), Interface: "wlan0", Index: 3, Metric: 1024, IPv6: true},
+		{Gateway: netip.MustParseAddr("192.168.1.1"), Interface: "eth0", InterfaceIndex: 2, Metric: 600},
+		{Gateway: netip.MustParseAddr("192.168.8.1"), Interface: "wlan0", InterfaceIndex: 3, Metric: 100},
+		{Interface: "ppp0", InterfaceIndex: 4, Metric: 700},
+		{Gateway: netip.MustParseAddr("fe80::1"), Interface: "wlan0", InterfaceIndex: 3, Metric: 1024, IPv6: true},
+		{Gateway: netip.MustParseAddr("fe80::a"), Interface: "eth0", InterfaceIndex: 2, Metric: 5, IPv6: true},
+		{Interface: "ppp0", InterfaceIndex: 4, Metric: 5, IPv6: true},
 	}
 	if !slices.Equal(defaults, wantDefaults) {
 		t.Errorf("defaults\n got %+v\nwant %+v", defaults, wantDefaults)
 	}
-	if got := sortDefaults(slices.Clone(defaults)); got[0].Interface != "wlan0" || got[1].Interface != "eth0" || got[3].IPv6 != true {
+	if got := sortDefaults(slices.Clone(defaults)); got[0].Interface != "wlan0" || got[1].Interface != "eth0" || got[3].Metric != 5 {
 		t.Errorf("sorted defaults %+v", got)
 	}
 	wantRoutes := []Route{
@@ -84,8 +88,17 @@ func TestParseRoutesLinux(t *testing.T) {
 	}
 }
 
+// rtnexthop encodes one next hop of RTA_MULTIPATH.
+func rtnexthop(index uint32, as ...attr) []byte {
+	body := attrs(as...)
+	b := binary.NativeEndian.AppendUint16(nil, uint16(8+len(body)))
+	b = append(b, 0, 0)
+	b = binary.NativeEndian.AppendUint32(b, index)
+	return append(b, body...)
+}
+
 func TestRouteRequestReply(t *testing.T) {
-	req := routeRequest(netip.MustParseAddr("192.0.2.1"), 7)
+	req := routeRequest(netip.MustParseAddr("192.0.2.1"), 0, 7)
 	ms, err := syscall.ParseNetlinkMessage(req)
 	if err != nil || len(ms) != 1 || ms[0].Header.Type != syscall.RTM_GETROUTE || ms[0].Data[0] != syscall.AF_INET {
 		t.Fatalf("request %v %v", ms, err)

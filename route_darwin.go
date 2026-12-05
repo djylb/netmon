@@ -132,10 +132,13 @@ func linkIndex(b []byte) (int, bool) {
 	return int(binary.NativeEndian.Uint16(b[2:])), true
 }
 
-func lookup(ctx context.Context, dst netip.Addr, opts LookupOptions) (Path, error) {
-	m, err := getRoute(dst)
+func lookup(ctx context.Context, dst netip.Addr, zone int, opts LookupOptions) (Path, error) {
+	m, err := getRoute(zoneless(dst), zone)
+	if errors.Is(err, syscall.ESRCH) {
+		return Path{}, nil // no route
+	}
 	if err != nil {
-		return Path{Source: probeSource(ctx, dst, opts.Control)}, nil //nolint:nilerr // No route: the zero path with whatever source the host selects.
+		return Path{}, err
 	}
 	if m.flags&(syscall.RTF_REJECT|syscall.RTF_BLACKHOLE) != 0 {
 		return Path{}, nil
@@ -153,8 +156,9 @@ func lookup(ctx context.Context, dst netip.Addr, opts LookupOptions) (Path, erro
 	return p, nil
 }
 
-// getRoute asks the routing socket for the route to dst.
-func getRoute(dst netip.Addr) (routeMessage, error) {
+// getRoute asks the routing socket for the route to dst, on interface
+// zone for a link-local dst.
+func getRoute(dst netip.Addr, zone int) (routeMessage, error) {
 	fd, err := syscall.Socket(syscall.AF_ROUTE, syscall.SOCK_RAW, syscall.AF_UNSPEC)
 	if err != nil {
 		return routeMessage{}, err
@@ -167,7 +171,7 @@ func getRoute(dst netip.Addr) (routeMessage, error) {
 	}
 	seq := int32(fd)          //nolint:gosec // G115: a descriptor. Concurrent lookups differ by their open socket.
 	pid := int32(os.Getpid()) //nolint:gosec // G115: a process id.
-	if _, err := syscall.Write(fd, getRequest(dst, pid, seq)); err != nil {
+	if _, err := syscall.Write(fd, getRequest(dst, zone, pid, seq)); err != nil {
 		return routeMessage{}, err
 	}
 	var buf [4096]byte
@@ -190,7 +194,7 @@ func getRoute(dst netip.Addr) (routeMessage, error) {
 
 // getRequest is an RTM_GET message for dst that asks for the interface
 // address too.
-func getRequest(dst netip.Addr, pid, seq int32) []byte {
+func getRequest(dst netip.Addr, zone int, pid, seq int32) []byte {
 	b := make([]byte, syscall.SizeofRtMsghdr, syscall.SizeofRtMsghdr+2*syscall.SizeofSockaddrInet6+8)
 	b[2], b[rtmType] = syscall.RTM_VERSION, syscall.RTM_GET
 	binary.NativeEndian.PutUint32(b[rtmAddrs:], syscall.RTA_DST|syscall.RTA_IFA)
@@ -201,6 +205,10 @@ func getRequest(dst netip.Addr, pid, seq int32) []byte {
 		unspecified = netip.IPv4Unspecified()
 	}
 	b = appendSockaddr(appendSockaddr(b, dst), unspecified)
+	if dst.Is6() && dst.IsLinkLocalUnicast() && zone > 0 && zone <= 0xffff {
+		// The kernel takes the scope embedded in the address (KAME).
+		binary.BigEndian.PutUint16(b[syscall.SizeofRtMsghdr+8+2:], uint16(zone))
+	}
 	binary.NativeEndian.PutUint16(b, uint16(len(b))) //nolint:gosec // G115: under 100 bytes.
 	return b
 }
@@ -273,7 +281,7 @@ func prefixBits(m routeMessage, dst netip.Addr) (int, bool) {
 }
 
 func defaultRoute(m routeMessage, dst netip.Addr, name func(int) string) DefaultRoute {
-	r := DefaultRoute{Interface: name(m.index), Index: m.index, IPv6: dst.Is6()}
+	r := DefaultRoute{Interface: name(m.index), InterfaceIndex: m.index, IPv6: dst.Is6()}
 	if m.flags&syscall.RTF_GATEWAY != 0 {
 		r.Gateway = sockAddr(m.addrs[syscall.RTAX_GATEWAY], netip.Addr{})
 	}
@@ -313,8 +321,12 @@ func addressDetails(now time.Time, ifaces []net.Interface) ([]AddressInfo, error
 			}
 			info := AddressInfo{Prefix: p, InterfaceIndex: ifc.Index}
 			if p.Addr().Is6() {
-				if info, err = ipv6Details(fd, ifc.Name, info, now); err != nil {
-					continue
+				info, err = ipv6Details(fd, ifc.Name, info, now)
+				switch {
+				case errors.Is(err, errNotReady), errors.Is(err, syscall.EADDRNOTAVAIL):
+					continue // not usable, or removed since the listing
+				case err != nil:
+					return nil, os.NewSyscallError("ioctl", err)
 				}
 			}
 			out = append(out, info)
@@ -332,6 +344,7 @@ const (
 	siocGetIPv6Lifetime = 0xc0000000 | in6IfreqSize<<16 | 'i'<<8 | 81
 	in6Tentative        = 0x0002
 	in6Duplicated       = 0x0004
+	in6Detached         = 0x0008
 	in6Deprecated       = 0x0010
 	in6Autoconf         = 0x0040
 	in6Temporary        = 0x0080
@@ -352,7 +365,7 @@ func ipv6Details(fd int, iface string, info AddressInfo, now time.Time) (Address
 		return info, err
 	}
 	flags := binary.NativeEndian.Uint32(flagsReq[syscall.IFNAMSIZ:])
-	if flags&(in6Tentative|in6Duplicated|in6Temporary) != 0 {
+	if flags&(in6Tentative|in6Duplicated|in6Detached|in6Temporary) != 0 {
 		return info, errNotReady
 	}
 	if err := ioctl(fd, siocGetIPv6Lifetime, &req); err != nil {

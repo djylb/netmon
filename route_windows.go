@@ -5,6 +5,8 @@ package netmon
 import (
 	"cmp"
 	"context"
+	"encoding/binary"
+	"errors"
 	"math"
 	"net"
 	"net/netip"
@@ -71,20 +73,35 @@ type mibRoute struct {
 	_        [12]byte
 }
 
-func lookup(ctx context.Context, dst netip.Addr, opts LookupOptions) (Path, error) {
-	p, err := bestRoute(dst)
+func lookup(ctx context.Context, dst netip.Addr, zone int, opts LookupOptions) (Path, error) {
+	p, err := bestRoute(zoneless(dst), zone)
 	if err != nil {
-		p.Source = probeSource(ctx, dst, opts.Control)
+		const (
+			errorNotFound           = 1168
+			errorNetworkUnreachable = 1231
+			errorHostUnreachable    = 1232
+		)
+		if errors.Is(err, syscall.Errno(errorNotFound)) || errors.Is(err, syscall.Errno(errorNetworkUnreachable)) ||
+			errors.Is(err, syscall.Errno(errorHostUnreachable)) {
+			return Path{}, nil // no route
+		}
+		return Path{}, os.NewSyscallError("GetBestRoute2", err)
 	}
 	p.Interface = interfaceName(p.InterfaceIndex)
+	if !p.Source.IsValid() {
+		p.Source = probeSource(ctx, dst, opts.Control)
+	}
 	return p, nil
 }
 
-func bestRoute(dst netip.Addr) (Path, error) {
+func bestRoute(dst netip.Addr, zone int) (Path, error) {
 	runtime.LockOSThread() // Both calls use the thread's compartment.
 	defer runtime.UnlockOSThread()
 	domain, _, _ := procThreadCompartment.Call()
 	addr := toSockaddr(dst)
+	if dst.Is6() && zone > 0 && zone <= math.MaxUint32 {
+		binary.NativeEndian.PutUint32(addr.data[20:], uint32(zone)) // sin6_scope_id
+	}
 	var index uint32
 	r, _, _ := procBestInterface.Call(uintptr(unsafe.Pointer(&addr)), uintptr(unsafe.Pointer(&index))) //nolint:gosec // G103: the API reads the destination and writes the interface index.
 	if r != 0 {
@@ -230,7 +247,9 @@ func parseRoutes(rows []mibRoute, adapters map[uint64]adapter, ifaces []net.Inte
 		switch {
 		case !dst.IsValid():
 		case row.bits > 0:
-			routes = append(routes, specificRoute(row, dst))
+			if mainRoute(row, dst, names) {
+				routes = append(routes, specificRoute(row, dst))
+			}
 		case dst.IsUnspecified():
 			a, name := adapters[row.luid], names[int(row.index)]
 			if a.up && name != "" {
@@ -245,11 +264,22 @@ func parseRoutes(rows []mibRoute, adapters map[uint64]adapter, ifaces []net.Inte
 	return routes, defaults
 }
 
+const (
+	ipProtoLocal   = 2 // MIB_IPPROTO_LOCAL
+	ipProtoNetMgmt = 3 // MIB_IPPROTO_NETMGMT
+)
+
+// mainRoute reports whether a row belongs to what other platforms keep in
+// their main table: not loopback, multicast or broadcast entries, not the
+// host entries the stack adds for local and subnet broadcast addresses,
+// and not routes of down interfaces.
+func mainRoute(row *mibRoute, dst netip.Addr, up map[int]string) bool {
+	return up[int(row.index)] != "" && !dst.IsLoopback() && !dst.IsMulticast() &&
+		dst != netip.AddrFrom4([4]byte{255, 255, 255, 255}) &&
+		(row.protocol != ipProtoLocal || int(row.bits) < dst.BitLen())
+}
+
 func specificRoute(row *mibRoute, dst netip.Addr) Route {
-	const (
-		ipProtoLocal   = 2 // MIB_IPPROTO_LOCAL
-		ipProtoNetMgmt = 3 // MIB_IPPROTO_NETMGMT
-	)
 	r := Route{Prefix: netip.PrefixFrom(dst, int(row.bits)).Masked(), InterfaceIndex: int(row.index), OnLink: row.nextHop.addr().IsUnspecified()}
 	switch row.protocol {
 	case ipProtoLocal:
@@ -261,7 +291,7 @@ func specificRoute(row *mibRoute, dst netip.Addr) Route {
 }
 
 func defaultRoute(row *mibRoute, a adapter, name string) DefaultRoute {
-	r := DefaultRoute{Interface: name, InterfaceID: a.name, Index: int(row.index), IPv6: row.dst.family == syscall.AF_INET6}
+	r := DefaultRoute{Interface: name, InterfaceID: a.name, InterfaceIndex: int(row.index), IPv6: row.dst.family == syscall.AF_INET6}
 	if r.InterfaceID == "" {
 		r.InterfaceID = name
 	}
@@ -280,19 +310,19 @@ func defaultRoute(row *mibRoute, a adapter, name string) DefaultRoute {
 // mibUnicast is MIB_UNICASTIPADDRESS_ROW. The padding before NET_LUID
 // is present on both 32- and 64-bit Windows.
 type mibUnicast struct {
-	addr      sockaddrInet
-	_         uint32
-	_         uint64 // NET_LUID
-	index     uint32
-	origin    uint32
-	_         uint32 // suffix origin
-	valid     uint32
-	preferred uint32
-	bits      uint8
-	_         [3]byte
-	dad       uint32
-	_         uint32 // scope
-	_         uint64 // creation timestamp
+	addr         sockaddrInet
+	_            uint32
+	_            uint64 // NET_LUID
+	index        uint32
+	origin       uint32
+	suffixOrigin uint32
+	valid        uint32
+	preferred    uint32
+	bits         uint8
+	_            [3]byte
+	dad          uint32
+	_            uint32 // scope
+	_            uint64 // creation timestamp
 }
 
 func addressDetails(now time.Time, ifaces []net.Interface) ([]AddressInfo, error) {
@@ -307,12 +337,13 @@ func addressDetails(now time.Time, ifaces []net.Interface) ([]AddressInfo, error
 func parseAddresses(rows []mibUnicast, now time.Time, wanted map[int]bool) []AddressInfo {
 	const (
 		dadDeprecated = 3 // IpDadStateDeprecated; below it the address is not usable
+		suffixRandom  = 4 // IpSuffixOriginRandom: a temporary (privacy) address
 	)
 	var out []AddressInfo
 	for i := range rows {
 		row := &rows[i]
 		index := int(row.index)
-		if !wanted[index] || row.dad < dadDeprecated {
+		if !wanted[index] || row.dad < dadDeprecated || row.addr.family == syscall.AF_INET6 && row.suffixOrigin == suffixRandom {
 			continue
 		}
 		p := netip.PrefixFrom(row.addr.addr(), int(row.bits))

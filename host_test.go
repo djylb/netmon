@@ -30,7 +30,7 @@ func TestHostState(t *testing.T) {
 		t.Fatalf("default routes out of order: %v", defaults)
 	}
 	for _, r := range defaults {
-		if r.Index <= 0 || r.Interface == "" || r.InterfaceID == "" || r.Gateway.IsValid() && r.Gateway.Is6() != r.IPv6 {
+		if r.InterfaceIndex <= 0 || r.Interface == "" || r.InterfaceID == "" || r.Gateway.IsValid() && r.Gateway.Is6() != r.IPv6 {
 			t.Errorf("default route %+v", r)
 		}
 	}
@@ -114,8 +114,11 @@ func TestAddressDetails(t *testing.T) {
 			t.Errorf("expired address reported: %+v", a)
 		}
 	}
-	if none, err := AddressDetails(now, nil); none != nil || err != nil {
+	if none, err := AddressDetails(now, []net.Interface{}); none != nil || err != nil {
 		t.Fatalf("no interfaces: %v, %v", none, err)
+	}
+	if all, err := AddressDetails(now, nil); err != nil || len(all) != len(got) {
+		t.Fatalf("all interfaces: %d, %v; want %d", len(all), err, len(got))
 	}
 	t.Logf("%d addresses", len(got))
 }

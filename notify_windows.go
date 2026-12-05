@@ -21,10 +21,13 @@ var (
 
 // changeCallback sets the event handle passed as the caller context. The
 // callbacks run on system threads, so they only set the event; Go code
-// waits for it. Windows limits the number of callbacks: create it once.
-var changeCallback = syscall.NewCallback(func(event, _, _ uintptr) uintptr {
-	_, _, _ = procSetEvent.Call(event)
-	return 0
+// waits for it. Windows limits the number of callbacks: create it once,
+// on first use.
+var changeCallback = sync.OnceValue(func() uintptr {
+	return syscall.NewCallback(func(event, _, _ uintptr) uintptr {
+		_, _, _ = procSetEvent.Call(event)
+		return 0
+	})
 })
 
 // notify registers IP Helper callbacks for address, route and interface
@@ -39,7 +42,7 @@ func notify(c chan<- struct{}, _ NotifyOptions) (func(), error) {
 	var registerErr error
 	for _, p := range []*syscall.LazyProc{procNotifyAddrChange, procNotifyRouteChange, procNotifyIfaceChange} {
 		var handle uintptr
-		ret, _, _ := p.Call(syscall.AF_UNSPEC, changeCallback, r, 0, uintptr(unsafe.Pointer(&handle))) //nolint:gosec // G103: the API writes the notification handle.
+		ret, _, _ := p.Call(syscall.AF_UNSPEC, changeCallback(), r, 0, uintptr(unsafe.Pointer(&handle))) //nolint:gosec // G103: the API writes the notification handle.
 		if ret != 0 {
 			registerErr = os.NewSyscallError(p.Name, syscall.Errno(ret))
 			continue
@@ -67,6 +70,7 @@ func notify(c chan<- struct{}, _ NotifyOptions) (func(), error) {
 			}
 			result, err := syscall.WaitForSingleObject(event, uint32(recvWake/time.Millisecond))
 			if err != nil {
+				signal(c) // the notifier ends: compare once more
 				return
 			}
 			if result == syscall.WAIT_OBJECT_0 {

@@ -22,13 +22,38 @@ type LookupOptions struct {
 
 // Lookup returns the path the host selects for packets to dst: interface,
 // next hop and source address. It returns the zero Path and no error when
-// there is no route. ctx bounds the source probe.
+// there is no route. The zone of a link-local dst selects its interface.
+// ctx bounds the source probe.
 func Lookup(ctx context.Context, dst netip.Addr, opts LookupOptions) (Path, error) {
 	if err := ctx.Err(); err != nil {
 		return Path{}, err
 	}
-	return lookup(ctx, dst.Unmap(), opts)
+	zone := 0
+	if name := dst.Zone(); name != "" {
+		ifc, err := net.InterfaceByName(name)
+		if err != nil {
+			return Path{}, err
+		}
+		zone = ifc.Index
+	}
+	p, err := lookup(ctx, dst.Unmap(), zone, opts)
+	if err != nil {
+		return Path{}, err
+	}
+	p.NextHop, p.Source = scoped(p.NextHop, p.Interface), scoped(p.Source, p.Interface)
+	return p, nil
 }
+
+// scoped gives an IPv6 link-local address the zone of its interface.
+func scoped(a netip.Addr, iface string) netip.Addr {
+	if iface != "" && a.Is6() && (a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast()) {
+		return a.WithZone(iface)
+	}
+	return a
+}
+
+// zoneless is a without its zone, as a kernel takes it.
+func zoneless(a netip.Addr) netip.Addr { return a.WithZone("") }
 
 // probeSource is the source address the host selects for dst, from a
 // connected UDP socket. Connecting sends no packet.
@@ -101,9 +126,11 @@ func DefaultRoutes() ([]DefaultRoute, error) {
 		return nil, err
 	}
 	for i := range defaults {
-		if defaults[i].InterfaceID == "" {
-			defaults[i].InterfaceID = defaults[i].Interface
+		r := &defaults[i]
+		if r.InterfaceID == "" {
+			r.InterfaceID = r.Interface
 		}
+		r.Gateway = scoped(r.Gateway, r.Interface)
 	}
 	return sortDefaults(defaults), nil
 }
@@ -127,13 +154,16 @@ func Egresses() ([]string, error) {
 	return slices.Compact(out), nil
 }
 
-// AddressDetails lists the addresses of ifaces with their lifetimes and
-// origin, as far as the platform reports them; remaining lifetimes are
-// converted to deadlines relative to now. Addresses of other interfaces
-// are omitted.
+// AddressDetails lists the addresses of ifaces (every interface when
+// ifaces is nil) with their lifetimes and origin, as far as the platform
+// reports them; remaining lifetimes are converted to deadlines relative
+// to now. The order is that of Addresses.
 func AddressDetails(now time.Time, ifaces []net.Interface) ([]AddressInfo, error) {
-	if len(ifaces) == 0 {
-		return nil, nil
+	if ifaces == nil {
+		var err error
+		if ifaces, err = net.Interfaces(); err != nil {
+			return nil, err
+		}
 	}
 	out, err := addressDetails(now, ifaces)
 	if err != nil {
