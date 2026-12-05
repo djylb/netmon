@@ -9,7 +9,8 @@ import (
 )
 
 // addresses reads the addresses of ifaces (every interface when nil)
-// through package net.
+// through package net, skipping an interface whose addresses cannot be
+// read: one removed since the listing.
 func addresses(ifaces []net.Interface) ([]Address, error) {
 	if ifaces == nil {
 		var err error
@@ -21,7 +22,7 @@ func addresses(ifaces []net.Interface) ([]Address, error) {
 	for _, ifc := range ifaces {
 		as, err := ifc.Addrs()
 		if err != nil {
-			return nil, err
+			continue // removed since the listing, or unreadable: list the rest
 		}
 		for _, a := range as {
 			if p, err := netip.ParsePrefix(a.String()); err == nil {
