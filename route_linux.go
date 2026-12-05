@@ -1,0 +1,311 @@
+//go:build linux
+
+package netmon
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"math"
+	"net"
+	"net/netip"
+	"syscall"
+	"time"
+)
+
+// Linux UAPI constants absent from syscall.
+const (
+	rtmLookupTable = 0x1000 // RTM_F_LOOKUP_TABLE
+	rtaMark        = 16
+	rtaVia         = 18
+	rtaEncapType   = 21
+	rtaEncap       = 22
+	rtaNHID        = 30
+	ifaFlags       = 8
+	ifaProto       = 11
+	ifaProtoRA     = 2
+)
+
+func lookup(ctx context.Context, dst netip.Addr, opts LookupOptions) (Path, error) {
+	m, err := lookupRoute(dst, opts.Mark)
+	if err != nil {
+		if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.EACCES) {
+			return Path{}, nil
+		}
+		return Path{}, err
+	}
+	if rtype := m.Data[7]; rtype != syscall.RTN_UNICAST && rtype != syscall.RTN_LOCAL {
+		return Path{}, nil
+	}
+	r, err := decodeRoute(m)
+	if err != nil {
+		return Path{}, err
+	}
+	p := r.path
+	p.Interface = interfaceName(p.InterfaceIndex)
+	if !p.Source.IsValid() {
+		p.Source = probeSource(ctx, dst, opts.Control)
+	}
+	return p, nil
+}
+
+func lookupRoute(dst netip.Addr, mark uint32) (syscall.NetlinkMessage, error) {
+	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_ROUTE)
+	if err != nil {
+		return syscall.NetlinkMessage{}, err
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	tv := syscall.NsecToTimeval(recvWake.Nanoseconds())
+	if err = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv); err != nil {
+		return syscall.NetlinkMessage{}, err
+	}
+	if err = syscall.Sendto(fd, routeRequest(dst, mark), 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
+		return syscall.NetlinkMessage{}, err
+	}
+	var buf [4096]byte
+	n, sender, err := syscall.Recvfrom(fd, buf[:], 0)
+	if err != nil {
+		return syscall.NetlinkMessage{}, err
+	}
+	if peer, ok := sender.(*syscall.SockaddrNetlink); !ok || peer.Pid != 0 {
+		return syscall.NetlinkMessage{}, syscall.EINVAL
+	}
+	return routeReply(buf[:n])
+}
+
+func routeRequest(dst netip.Addr, mark uint32) []byte {
+	req := make([]byte, syscall.NLMSG_HDRLEN+syscall.SizeofRtMsg, 64)
+	req[16], req[17] = syscall.AF_INET6, 128
+	if dst.Is4() {
+		req[16], req[17] = syscall.AF_INET, 32
+		binary.NativeEndian.PutUint32(req[24:28], rtmLookupTable)
+	}
+	req = appendAttr(req, syscall.RTA_DST, dst.AsSlice())
+	if mark != 0 {
+		req = appendAttr(req, rtaMark, binary.NativeEndian.AppendUint32(nil, mark))
+	}
+	binary.NativeEndian.PutUint32(req[:4], uint32(len(req))) //nolint:gosec // G115: at most 64 bytes.
+	binary.NativeEndian.PutUint16(req[4:6], syscall.RTM_GETROUTE)
+	binary.NativeEndian.PutUint16(req[6:8], syscall.NLM_F_REQUEST)
+	binary.NativeEndian.PutUint32(req[8:12], 1)
+	return req
+}
+
+func routeReply(b []byte) (syscall.NetlinkMessage, error) {
+	ms, err := syscall.ParseNetlinkMessage(b)
+	if err != nil || len(ms) != 1 || ms[0].Header.Seq != 1 {
+		return syscall.NetlinkMessage{}, syscall.EINVAL
+	}
+	m := ms[0]
+	switch {
+	case m.Header.Type == syscall.RTM_NEWROUTE && len(m.Data) >= syscall.SizeofRtMsg:
+		return m, nil
+	case m.Header.Type == syscall.NLMSG_ERROR && len(m.Data) >= 4:
+		// The kernel sends errno as a negative, two's-complement int32.
+		code := uint32(0) - binary.NativeEndian.Uint32(m.Data[:4])
+		if code == 0 || code > math.MaxInt32 {
+			return syscall.NetlinkMessage{}, syscall.EINVAL
+		}
+		return syscall.NetlinkMessage{}, syscall.Errno(code)
+	default:
+		return syscall.NetlinkMessage{}, syscall.EINVAL
+	}
+}
+
+func appendAttr(b []byte, kind uint16, v []byte) []byte {
+	size := syscall.SizeofRtAttr + len(v)                 // callers pass fixed-size fields
+	b = binary.NativeEndian.AppendUint16(b, uint16(size)) //nolint:gosec // G115: a fixed-size field.
+	b = binary.NativeEndian.AppendUint16(b, kind)
+	b = append(b, v...)
+	var pad [3]byte
+	return append(b, pad[:(-size)&3]...)
+}
+
+// route is one decoded route message. A source-, TOS- or
+// next-hop-specific entry is not on-link: it cannot prove direct delivery
+// for all traffic to its destination.
+type route struct {
+	path   Path
+	prefix netip.Prefix
+	metric uint32
+	onLink bool
+}
+
+func decodeRoute(m syscall.NetlinkMessage) (route, error) {
+	if len(m.Data) < syscall.SizeofRtMsg {
+		return route{}, syscall.EINVAL
+	}
+	as, err := syscall.ParseNetlinkRouteAttr(&m)
+	if err != nil {
+		return route{}, err
+	}
+	r := route{path: Path{Domain: uint32(m.Data[4])},
+		onLink: m.Data[7] == syscall.RTN_UNICAST && m.Data[2] == 0 && m.Data[3] == 0}
+	if m.Data[0] == syscall.AF_INET {
+		r.prefix = netip.PrefixFrom(netip.IPv4Unspecified(), 0)
+	} else {
+		r.prefix = netip.PrefixFrom(netip.IPv6Unspecified(), 0)
+	}
+	for _, a := range as {
+		switch a.Attr.Type {
+		case syscall.RTA_DST:
+			dst, _ := netip.AddrFromSlice(a.Value)
+			r.prefix = netip.PrefixFrom(dst, int(m.Data[1])).Masked()
+		case syscall.RTA_OIF:
+			r.path.InterfaceIndex = int(attrUint32(a.Value))
+		case syscall.RTA_TABLE:
+			r.path.Domain = attrUint32(a.Value)
+		case syscall.RTA_PRIORITY:
+			r.metric = attrUint32(a.Value)
+		case syscall.RTA_GATEWAY:
+			r.path.NextHop, _ = netip.AddrFromSlice(a.Value)
+			r.onLink = false
+		case rtaVia:
+			r.onLink = false
+			if len(a.Value) > 2 {
+				r.path.NextHop, _ = netip.AddrFromSlice(a.Value[2:]) // struct rtvia starts with the family
+			}
+		case syscall.RTA_MULTIPATH, rtaEncapType, rtaEncap, rtaNHID:
+			r.onLink = false
+		case syscall.RTA_PREFSRC:
+			r.path.Source, _ = netip.AddrFromSlice(a.Value)
+		}
+	}
+	return r, nil
+}
+
+func attrUint32(b []byte) uint32 {
+	if len(b) < 4 {
+		return 0
+	}
+	return binary.NativeEndian.Uint32(b[:4])
+}
+
+func dump(kind int) ([]syscall.NetlinkMessage, error) {
+	raw, err := syscall.NetlinkRIB(kind, syscall.AF_UNSPEC)
+	if err != nil {
+		return nil, err
+	}
+	ms, err := syscall.ParseNetlinkMessage(raw)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range ms {
+		const dumpInterrupted = 0x10 // NLM_F_DUMP_INTR
+		if m.Header.Flags&dumpInterrupted != 0 || m.Header.Type == syscall.NLMSG_DONE && attrUint32(m.Data) != 0 {
+			return nil, syscall.EINTR
+		}
+	}
+	return ms, nil
+}
+
+func readRoutes() ([]Route, []DefaultRoute, error) {
+	ms, err := dump(syscall.RTM_GETROUTE)
+	if err != nil {
+		return nil, nil, err
+	}
+	return parseRoutes(ms, interfaceName)
+}
+
+func parseRoutes(ms []syscall.NetlinkMessage, name func(int) string) ([]Route, []DefaultRoute, error) {
+	var routes []Route
+	var defaults []DefaultRoute
+	for _, m := range ms {
+		if m.Header.Type != syscall.RTM_NEWROUTE || len(m.Data) < syscall.SizeofRtMsg ||
+			m.Data[0] != syscall.AF_INET && m.Data[0] != syscall.AF_INET6 || attrUint32(m.Data[8:])&syscall.RTM_F_CLONED != 0 {
+			continue
+		}
+		r, err := decodeRoute(m)
+		if err != nil {
+			return nil, nil, err
+		}
+		if r.path.Domain != syscall.RT_TABLE_MAIN {
+			continue
+		}
+		if r.prefix.Bits() == 0 {
+			if m.Data[7] == syscall.RTN_UNICAST && r.path.InterfaceIndex > 0 {
+				defaults = append(defaults, DefaultRoute{Gateway: r.path.NextHop, Interface: name(r.path.InterfaceIndex),
+					Index: r.path.InterfaceIndex, Metric: r.metric, IPv6: m.Data[0] == syscall.AF_INET6})
+			}
+			continue
+		}
+		hr := Route{Prefix: r.prefix, InterfaceIndex: r.path.InterfaceIndex, OnLink: r.onLink}
+		switch m.Data[5] {
+		case syscall.RTPROT_KERNEL:
+			hr.Origin = OriginConnected
+		case syscall.RTPROT_STATIC:
+			hr.Origin = OriginStatic
+		}
+		routes = append(routes, hr)
+	}
+	return routes, defaults, nil
+}
+
+func addressDetails(now time.Time, ifaces []net.Interface) ([]AddressInfo, error) {
+	ms, err := dump(syscall.RTM_GETADDR)
+	if err != nil {
+		return nil, err
+	}
+	return parseAddresses(ms, now, wantedIndexes(ifaces)), nil
+}
+
+func parseAddresses(ms []syscall.NetlinkMessage, now time.Time, wanted map[int]bool) []AddressInfo {
+	var out []AddressInfo
+	for _, m := range ms {
+		if m.Header.Type != syscall.RTM_NEWADDR || len(m.Data) < syscall.SizeofIfAddrmsg {
+			continue
+		}
+		if index := int(attrUint32(m.Data[4:8])); wanted[index] {
+			if a, ok := decodeAddress(m, now); ok {
+				a.InterfaceIndex = index
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+func decodeAddress(m syscall.NetlinkMessage, now time.Time) (AddressInfo, bool) {
+	as, err := syscall.ParseNetlinkRouteAttr(&m)
+	if err != nil {
+		return AddressInfo{}, false
+	}
+	var addr, local netip.Addr
+	var info AddressInfo
+	flags := uint32(m.Data[2])
+	for _, a := range as {
+		switch a.Attr.Type {
+		case syscall.IFA_LOCAL:
+			local, _ = netip.AddrFromSlice(a.Value)
+		case syscall.IFA_ADDRESS:
+			addr, _ = netip.AddrFromSlice(a.Value)
+		case ifaFlags:
+			flags = attrUint32(a.Value)
+		case ifaProto:
+			// Protocol tags outside the kernel-reserved values have
+			// administrator-defined meanings.
+			if len(a.Value) != 0 && a.Value[0] == ifaProtoRA {
+				info.Origin = AddressRA
+			}
+		case syscall.IFA_CACHEINFO:
+			if len(a.Value) >= 16 {
+				info.Preferred = remaining(now, attrUint32(a.Value[:4]))
+				info.Valid = remaining(now, attrUint32(a.Value[4:8]))
+				info.Revision = binary.NativeEndian.Uint64(a.Value[8:16])
+				info.HasRevision = true
+			}
+		}
+	}
+	if flags&(syscall.IFA_F_DADFAILED|syscall.IFA_F_TENTATIVE) != 0 ||
+		m.Data[0] == syscall.AF_INET6 && flags&syscall.IFA_F_TEMPORARY != 0 {
+		return AddressInfo{}, false
+	}
+	if flags&syscall.IFA_F_DEPRECATED != 0 {
+		info.Preferred = Lifetime{Known: true, Until: now}
+	}
+	if local.IsValid() {
+		addr = local
+	}
+	info.Prefix = netip.PrefixFrom(addr, int(m.Data[1]))
+	return info, info.Prefix.IsValid()
+}

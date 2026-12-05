@@ -1,0 +1,20 @@
+// Package netmon observes the host's network and steers sockets through
+// it, on Linux, macOS and Windows, with the standard library only.
+//
+// Change awareness: Notify signals a channel when interfaces, addresses or
+// routes change (rtnetlink, the routing socket, IP Helper callbacks), and
+// Watch turns those signals, a fallback poll, caller deadlines and system
+// sleep detection into a single sequence of checks.
+//
+// State: Lookup returns the path the host selects for a destination,
+// Addresses and AddressDetails the assigned addresses (the latter with
+// lifetimes and origin), Routes the specific routes of the main table, and
+// DefaultRoutes and Egresses the default routes and their interfaces.
+//
+// Sockets: BindInterface and Mark return net.Dialer controls that send
+// through a chosen interface or set a firewall mark; JoinControls chains
+// them with the caller's own.
+//
+// Functions that a platform cannot support return an error wrapping
+// errors.ErrUnsupported.
+package netmon

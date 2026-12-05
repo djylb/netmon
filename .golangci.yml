@@ -1,0 +1,70 @@
+version: "2"
+
+linters:
+  default: all
+  disable:
+    # Formatting and naming style that gofmt and the code's idiom already
+    # settle: blank-line placement, short names in short scopes, the
+    # if err := f(); err != nil form, embedded-field spacing.
+    - wsl
+    - wsl_v5
+    - nlreturn
+    - varnamelen
+    - noinlineerr
+    - embeddedstructfieldcheck
+    - lll
+    # Zero values are ready to use; literals name only the fields they set.
+    - exhaustruct
+    - exhaustruct_v5
+    # Methods are ordered by topic, next to the code they serve.
+    - funcorder
+    # Deprecated, replaced by gomodguard_v2.
+    - gomodguard
+    # Package dependencies are selected in go.mod.
+    - depguard
+    # Kernel message offsets, sizes and flag values are written as the
+    # platform headers define them, next to a comment naming the field.
+    - mnd
+    # Message decoders handle each attribute and flag in one switch.
+    - cyclop
+    # The decoder tests feed unexported parsers with crafted messages.
+    - testpackage
+    - paralleltest
+    - tparallel
+    # Examples that read the host's network have no fixed output.
+    - testableexamples
+    # Platform errors are returned as the system reports them.
+    - wrapcheck
+  settings:
+    govet:
+      enable-all: true
+    exhaustive:
+      default-signifies-exhaustive: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    rules:
+      # For pointer-byte reports, fields keep their order of meaning.
+      - linters:
+          - govet
+        text: '^fieldalignment: .+ has [0-9]+ leading bytes of pointer data but optimal value is [0-9]+$'
+      # Windows system calls go through lazily loaded DLL procedures,
+      # and the number of callbacks a process can create is limited.
+      - path: _windows\.go
+        linters:
+          - gochecknoglobals
+      # Tests keep shared fixtures in package variables, craft kernel
+      # messages with fixed small values and run the ip command by name.
+      - path: _test\.go
+        linters:
+          - gochecknoglobals
+          - goconst
+      - path: _test\.go
+        linters:
+          - gosec
+        text: "G115|G204"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
