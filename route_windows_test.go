@@ -40,9 +40,9 @@ func TestParseRoutesWindows(t *testing.T) {
 	rows[6].protocol, rows[7].protocol = 2, 3
 	routes, defaults := parseRoutes(rows, adapters, ifaces)
 	want := []DefaultRoute{
+		{Interface: "Wi-Fi", InterfaceID: "{a}", Index: 5, Metric: 110},
 		{Gateway: netip.MustParseAddr("192.0.2.1"), Interface: "Wi-Fi", InterfaceID: "{a}", Index: 5, Metric: 35},
 		{Gateway: netip.MustParseAddr("fe80::1"), Interface: "Wi-Fi", InterfaceID: "{a}", Index: 5, Metric: 6, IPv6: true},
-		{Interface: "Wi-Fi", InterfaceID: "{a}", Index: 5, Metric: 110},
 		{Gateway: netip.MustParseAddr("192.0.2.1"), Interface: "Ethernet 2", InterfaceID: "{b}", Index: 7, Metric: 35},
 	}
 	if !slices.Equal(defaults, want) {
