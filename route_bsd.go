@@ -139,6 +139,7 @@ func linkIndex(b []byte) (int, bool) {
 func readRoutes() ([]Route, []DefaultRoute, error) {
 	// The standard library's route table dump; its replacement lives outside it.
 	//lint:ignore SA1019 the module depends on the standard library only
+	//goland:noinspection GoDeprecation -- no standard-library replacement; golang.org/x/net/route would add a dependency
 	rib, err := syscall.RouteRIB(syscall.NET_RT_DUMP, 0) //nolint:staticcheck // SA1019: the module depends on the standard library only.
 	if err != nil {
 		return nil, nil, os.NewSyscallError("sysctl", err)

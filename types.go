@@ -44,7 +44,10 @@ type Route struct {
 // RouteOrigin tells how a route was created.
 type RouteOrigin uint8
 
-// Route origins.
+// Route origins. OriginOther is the zero value, so the package never names it;
+// it is public for callers comparing Route.Origin.
+//
+//goland:noinspection GoUnusedConst
 const (
 	OriginOther     RouteOrigin = iota // dynamic, unknown or another protocol
 	OriginConnected                    // created automatically for an address

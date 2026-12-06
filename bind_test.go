@@ -50,7 +50,7 @@ func TestBindInterfaceLoopback(t *testing.T) {
 			if err != nil {
 				t.Skipf("%s: %v", network, err)
 			}
-			defer func() { _ = ln.Close() }()
+			t.Cleanup(func() { _ = ln.Close() })
 			go func() {
 				if c, err := ln.Accept(); err == nil {
 					_ = c.Close()
@@ -62,7 +62,7 @@ func TestBindInterfaceLoopback(t *testing.T) {
 			if err != nil {
 				t.Skipf("%s: %v", network, err)
 			}
-			defer func() { _ = pc.Close() }()
+			t.Cleanup(func() { _ = pc.Close() })
 			target = pc.LocalAddr().String()
 		}
 		var policy []string

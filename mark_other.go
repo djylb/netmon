@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-func markControl(uint32) Control {
+func markControl(_ uint32) Control {
 	return func(string, string, syscall.RawConn) error {
 		return fmt.Errorf("netmon: socket marks on %s: %w", runtime.GOOS, errors.ErrUnsupported)
 	}
