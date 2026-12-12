@@ -4,6 +4,7 @@ package netmon
 
 import (
 	"encoding/binary"
+	"errors"
 	"net/netip"
 	"slices"
 	"syscall"
@@ -67,6 +68,9 @@ func TestParseRoutesDarwin(t *testing.T) {
 		routeMsg(syscall.RTM_GET, up, 2, inet("10.1.0.0"), link(2), inet("255.0.255.0")), // not contiguous
 		routeMsg(syscall.RTM_GET, 0, 2, inet("10.2.0.0"), link(2), inet("255.255.0.0")),  // down
 		routeMsg(syscall.RTM_IFINFO, up, 2, inet("10.3.0.0")),
+		// The kernel's prefix route of an IPv6 address on a utun names the
+		// interface's link-local address, without RTF_GATEWAY.
+		routeMsg(syscall.RTM_GET, up|syscall.RTF_PRCLONING, 3, inet("fd00:1::"), inet("fe80:3::1"), inet("ffff:ffff:ffff:ffff::")),
 	} {
 		rib = append(rib, m...)
 	}
@@ -83,9 +87,31 @@ func TestParseRoutesDarwin(t *testing.T) {
 		{Prefix: netip.MustParsePrefix("10.0.0.0/8"), InterfaceIndex: 2, OnLink: true},
 		{Prefix: netip.MustParsePrefix("172.16.0.0/16"), InterfaceIndex: 3, OnLink: true, Origin: OriginStatic},
 		{Prefix: netip.MustParsePrefix("203.0.113.7/32"), InterfaceIndex: 2},
+		{Prefix: netip.MustParsePrefix("fd00:1::/64"), InterfaceIndex: 3, OnLink: true, Origin: OriginConnected},
 	}
 	if !slices.Equal(routes, wantRoutes) {
 		t.Errorf("routes\n got %+v\nwant %+v", routes, wantRoutes)
+	}
+}
+
+func TestDumpRIBRetriesGrowth(t *testing.T) {
+	calls := 0
+	rib, err := dumpRIB(func() ([]byte, error) {
+		if calls++; calls < 3 {
+			return nil, syscall.ENOMEM
+		}
+		return []byte{1}, nil
+	})
+	if err != nil || len(rib) != 1 || calls != 3 {
+		t.Fatalf("dumpRIB = %v, %v after %d reads", rib, err, calls)
+	}
+	calls = 0
+	if _, err = dumpRIB(func() ([]byte, error) { calls++; return nil, syscall.ENOMEM }); !errors.Is(err, syscall.ENOMEM) || calls != 4 {
+		t.Fatalf("persistent growth: %v after %d reads", err, calls)
+	}
+	calls = 0
+	if _, err = dumpRIB(func() ([]byte, error) { calls++; return nil, syscall.EPERM }); !errors.Is(err, syscall.EPERM) || calls != 1 {
+		t.Fatalf("other error retried: %v after %d reads", err, calls)
 	}
 }
 

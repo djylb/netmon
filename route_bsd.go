@@ -4,6 +4,7 @@ package netmon
 
 import (
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -137,15 +138,30 @@ func linkIndex(b []byte) (int, bool) {
 
 // readRoutes reads the main table (sysctl NET_RT_DUMP).
 func readRoutes(_ bool) ([]Route, []DefaultRoute, error) {
-	// The standard library's route table dump; its replacement lives outside it.
-	//lint:ignore SA1019 the module depends on the standard library only
-	//goland:noinspection GoDeprecation -- no standard-library replacement; golang.org/x/net/route would add a dependency
-	rib, err := syscall.RouteRIB(syscall.NET_RT_DUMP, 0) //nolint:staticcheck // SA1019: the module depends on the standard library only.
+	rib, err := dumpRIB(func() ([]byte, error) {
+		// The standard library's route table dump; its replacement lives outside it.
+		//lint:ignore SA1019 the module depends on the standard library only
+		//goland:noinspection GoDeprecation -- no standard-library replacement; golang.org/x/net/route would add a dependency
+		return syscall.RouteRIB(syscall.NET_RT_DUMP, 0) //nolint:staticcheck // SA1019: the module depends on the standard library only.
+	})
 	if err != nil {
 		return nil, nil, os.NewSyscallError("sysctl", err)
 	}
 	routes, defaults := parseRoutes(parseRouteMessages(rib), interfaceName)
 	return routes, defaults, nil
+}
+
+// dumpRIB retries a table dump that grew between the kernel's size probe
+// and the copy (ENOMEM); each attempt probes the size again. A table that
+// keeps changing faster than it can be read fails after a few attempts.
+func dumpRIB(read func() ([]byte, error)) ([]byte, error) {
+	const attempts = 4
+	for i := 1; ; i++ {
+		rib, err := read()
+		if !errors.Is(err, syscall.ENOMEM) || i == attempts {
+			return rib, err
+		}
+	}
 }
 
 func parseRoutes(ms []routeMessage, name func(int) string) ([]Route, []DefaultRoute) {
@@ -202,10 +218,19 @@ func defaultRoute(m routeMessage, dst netip.Addr, name func(int) string) Default
 
 func specificRoute(m routeMessage, prefix netip.Prefix, blocked bool) Route {
 	r := Route{Prefix: prefix, InterfaceIndex: m.index, OnLink: m.flags&syscall.RTF_GATEWAY == 0 && !blocked}
-	if m.flags&syscall.RTF_STATIC != 0 {
-		if index, ok := linkIndex(m.addrs[syscall.RTAX_GATEWAY]); ok && index == m.index {
+	gw := m.addrs[syscall.RTAX_GATEWAY]
+	switch {
+	case m.flags&syscall.RTF_STATIC != 0:
+		if index, ok := linkIndex(gw); ok && index == m.index {
 			r.Origin = OriginStatic
 		}
+	case r.OnLink && sockAddr(gw, netip.Addr{}).IsValid():
+		// Without RTF_GATEWAY, an IP gateway is one of the interface's own
+		// addresses: the kernel installs such routes for an address on a
+		// point-to-point interface (the prefix route of an IPv6 address on a
+		// utun, or the host route of an IPv4 one). Routes added through the
+		// routing socket on a link name the link (AF_LINK) instead.
+		r.Origin = OriginConnected
 	}
 	return r
 }
