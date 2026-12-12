@@ -147,7 +147,7 @@ func readRoutes(_ bool) ([]Route, []DefaultRoute, error) {
 	if err != nil {
 		return nil, nil, os.NewSyscallError("sysctl", err)
 	}
-	routes, defaults := parseRoutes(parseRouteMessages(rib), interfaceName)
+	routes, defaults := parseRoutes(parseRouteMessages(rib), interfaceNamer(Interfaces))
 	return routes, defaults, nil
 }
 

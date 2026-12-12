@@ -340,7 +340,7 @@ func readRoutes(includePolicy bool) ([]Route, []DefaultRoute, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return parseRoutes(ms, tables, interfaceName)
+	return parseRoutes(ms, tables, interfaceNamer(Interfaces))
 }
 
 func parseRoutes(ms []syscall.NetlinkMessage, tables policyTables, name func(int) string) ([]Route, []DefaultRoute, error) {

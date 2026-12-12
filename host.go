@@ -87,6 +87,27 @@ func interfaceName(index int) string {
 	return ""
 }
 
+// interfaceNamer resolves interface names for one table read: the first
+// lookup lists the interfaces once and later lookups use that listing, so
+// a table with many routes costs one interface dump rather than one per
+// route. It reports "" for an index the listing lacks.
+func interfaceNamer(list func() ([]net.Interface, error)) func(int) string {
+	var names map[int]string
+	return func(index int) string {
+		if index <= 0 {
+			return ""
+		}
+		if names == nil {
+			names = map[int]string{}
+			ifaces, _ := list()
+			for _, ifc := range ifaces {
+				names[ifc.Index] = ifc.Name
+			}
+		}
+		return names[index]
+	}
+}
+
 // Interfaces lists the host's interfaces as net.Interfaces does. Where the
 // system refuses that listing (Android 11 and later to ordinary apps, some
 // Linux sandboxes) it lists, from the addresses, the interfaces that have
