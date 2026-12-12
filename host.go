@@ -117,10 +117,14 @@ func Addresses(ifaces []net.Interface) ([]Address, error) {
 	return slices.Compact(out), nil
 }
 
-// Routes lists the specific (non-default) routes of the main routing
-// table, sorted. Use DefaultRoutes for the default routes.
+// Routes lists specific (non-default) routes in sorted order. In addition
+// to the main table, Linux includes unicast routes from policy tables
+// looked up before the last main lookup of the same address family
+// (priority 32766 if absent). Rules count even when they match only
+// selected traffic. The local and default tables are excluded. Use
+// DefaultRoutes for the default routes.
 func Routes() ([]Route, error) {
-	routes, _, err := readRoutes()
+	routes, _, err := readRoutes(true)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +134,7 @@ func Routes() ([]Route, error) {
 // DefaultRoutes lists the default routes of the main routing table: IPv4
 // before IPv6, each family by ascending metric.
 func DefaultRoutes() ([]DefaultRoute, error) {
-	_, defaults, err := readRoutes()
+	_, defaults, err := readRoutes(false)
 	if err != nil {
 		return nil, err
 	}

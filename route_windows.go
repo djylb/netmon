@@ -214,7 +214,7 @@ func adapterName(p *byte) string {
 	return ""
 }
 
-func readRoutes() ([]Route, []DefaultRoute, error) {
+func readRoutes(_ bool) ([]Route, []DefaultRoute, error) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil, nil, err

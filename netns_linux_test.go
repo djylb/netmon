@@ -50,6 +50,8 @@ func TestNetworkNamespace(t *testing.T) {
 	ip("link", "set", "nm0", "up")
 	ip("route", "add", "default", "via", "192.0.2.1", "dev", "nm0", "metric", "50")
 	ip("route", "add", "203.0.113.0/24", "via", "192.0.2.2", "dev", "nm0", "proto", "static")
+	ip("rule", "add", "pref", "5270", "lookup", "52")
+	ip("route", "add", "198.51.100.128/25", "dev", "nm0", "table", "52", "proto", "static")
 	expectSignal("addresses and routes")
 
 	checkNamespaceState(t, ifc)
@@ -110,8 +112,9 @@ func checkNamespaceState(t *testing.T, ifc *net.Interface) {
 		t.Fatal(err)
 	}
 	for _, r := range []Route{
-		{Prefix: netip.MustParsePrefix("192.0.2.0/24"), InterfaceIndex: ifc.Index, OnLink: true, Origin: OriginConnected},
-		{Prefix: netip.MustParsePrefix("203.0.113.0/24"), InterfaceIndex: ifc.Index, Origin: OriginStatic},
+		{Prefix: netip.MustParsePrefix("192.0.2.0/24"), InterfaceIndex: ifc.Index, Table: 254, OnLink: true, Origin: OriginConnected},
+		{Prefix: netip.MustParsePrefix("203.0.113.0/24"), InterfaceIndex: ifc.Index, Table: 254, Origin: OriginStatic},
+		{Prefix: netip.MustParsePrefix("198.51.100.128/25"), InterfaceIndex: ifc.Index, Table: 52, OnLink: true, Origin: OriginStatic},
 	} {
 		if !slices.Contains(routes, r) {
 			t.Errorf("missing route %+v in %+v", r, routes)

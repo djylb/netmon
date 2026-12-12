@@ -11,7 +11,7 @@ import (
 	"syscall"
 )
 
-// netlinkDump reads a whole table (RTM_GETROUTE, RTM_GETADDR) with a dump
+// netlinkDump reads routes, rules or addresses with a dump
 // request on an unbound socket. Unlike syscall.NetlinkRIB it does not
 // bind, which Android 11 and later deny ordinary apps.
 func netlinkDump(kind int) ([]syscall.NetlinkMessage, error) {

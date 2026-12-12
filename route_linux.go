@@ -16,6 +16,9 @@ import (
 // Linux UAPI constants absent from syscall.
 const (
 	rtmLookupTable = 0x1000 // RTM_F_LOOKUP_TABLE
+	frActToTbl     = 1
+	fraPriority    = 6
+	fraTable       = 15
 	rtaMark        = 16
 	rtaVia         = 18
 	rtaEncapType   = 21
@@ -259,15 +262,88 @@ func dumpOnce(kind int) ([]syscall.NetlinkMessage, error) {
 	return ms, nil
 }
 
-func readRoutes() ([]Route, []DefaultRoute, error) {
+// policyTables maps address family and table ID to the earliest lookup
+// priority. A nil map selects only main.
+type policyTables map[byte]map[uint32]uint32
+
+func parseRules(ms []syscall.NetlinkMessage) (policyTables, error) {
+	families := policyTables{syscall.AF_INET: {}, syscall.AF_INET6: {}}
+	for _, m := range ms {
+		if m.Header.Type != syscall.RTM_NEWRULE || len(m.Data) < syscall.SizeofRtMsg || m.Data[7] != frActToTbl {
+			continue
+		}
+		tables := families[m.Data[0]]
+		if tables == nil {
+			continue
+		}
+		table, priority, err := decodeRule(m)
+		if err != nil {
+			return nil, err
+		}
+		// Lower numbers run first. An early, mark-specific main lookup
+		// must not hide a table consulted before a later main lookup.
+		if table == syscall.RT_TABLE_MAIN {
+			tables[table] = max(tables[table], priority)
+		} else if prev, ok := tables[table]; !ok || priority < prev {
+			tables[table] = priority
+		}
+	}
+	for _, tables := range families {
+		main, ok := tables[syscall.RT_TABLE_MAIN]
+		if !ok {
+			main = 32766
+		}
+		delete(tables, syscall.RT_TABLE_LOCAL)
+		delete(tables, syscall.RT_TABLE_DEFAULT)
+		delete(tables, syscall.RT_TABLE_UNSPEC)
+		for table, priority := range tables {
+			if priority >= main {
+				delete(tables, table)
+			}
+		}
+	}
+	return families, nil
+}
+
+// decodeRule reads a lookup rule regardless of its traffic selectors.
+// fib_rule_hdr and rtmsg are both 12 bytes followed by aligned attributes.
+// ParseNetlinkRouteAttr only recognizes the latter, so adjust the local copy.
+func decodeRule(m syscall.NetlinkMessage) (uint32, uint32, error) {
+	m.Header.Type = syscall.RTM_NEWROUTE
+	as, err := syscall.ParseNetlinkRouteAttr(&m)
+	if err != nil {
+		return 0, 0, err
+	}
+	table := uint32(m.Data[4])
+	var priority uint32 // The kernel omits FRA_PRIORITY for priority zero.
+	for _, a := range as {
+		switch a.Attr.Type {
+		case fraPriority:
+			priority = attrUint32(a.Value)
+		case fraTable:
+			table = attrUint32(a.Value)
+		}
+	}
+	return table, priority, nil
+}
+
+func readRoutes(includePolicy bool) ([]Route, []DefaultRoute, error) {
+	var tables policyTables
+	if includePolicy {
+		// Policy tables are best effort: where rules cannot be read (some
+		// sandboxed apps), the main table alone still describes the host.
+		if rules, err := dump(syscall.RTM_GETRULE); err == nil {
+			tables, _ = parseRules(rules)
+		}
+	}
 	ms, err := dump(syscall.RTM_GETROUTE)
 	if err != nil {
 		return nil, nil, err
 	}
-	return parseRoutes(ms, interfaceName)
+	return parseRoutes(ms, tables, interfaceName)
 }
 
-func parseRoutes(ms []syscall.NetlinkMessage, name func(int) string) ([]Route, []DefaultRoute, error) {
+func parseRoutes(ms []syscall.NetlinkMessage, tables policyTables, name func(int) string) ([]Route, []DefaultRoute, error) {
 	var routes []Route
 	var defaults []DefaultRoute
 	for _, m := range ms {
@@ -279,16 +355,18 @@ func parseRoutes(ms []syscall.NetlinkMessage, name func(int) string) ([]Route, [
 		if err != nil {
 			return nil, nil, err
 		}
-		if r.path.Domain != syscall.RT_TABLE_MAIN {
-			continue
-		}
 		if r.prefix.Bits() == 0 {
-			if m.Data[7] == syscall.RTN_UNICAST {
+			if r.path.Domain == syscall.RT_TABLE_MAIN && m.Data[7] == syscall.RTN_UNICAST {
 				defaults = appendDefaults(defaults, r, m.Data[0] == syscall.AF_INET6, name)
 			}
 			continue
 		}
-		hr := Route{Prefix: r.prefix, InterfaceIndex: r.path.InterfaceIndex, OnLink: r.onLink}
+		if r.path.Domain != syscall.RT_TABLE_MAIN {
+			if _, ok := tables[m.Data[0]][r.path.Domain]; !ok || m.Data[7] != syscall.RTN_UNICAST {
+				continue
+			}
+		}
+		hr := Route{Prefix: r.prefix, InterfaceIndex: r.path.InterfaceIndex, Table: r.path.Domain, OnLink: r.onLink}
 		switch m.Data[5] {
 		case syscall.RTPROT_KERNEL:
 			hr.Origin = OriginConnected

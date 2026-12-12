@@ -136,7 +136,7 @@ func linkIndex(b []byte) (int, bool) {
 }
 
 // readRoutes reads the main table (sysctl NET_RT_DUMP).
-func readRoutes() ([]Route, []DefaultRoute, error) {
+func readRoutes(_ bool) ([]Route, []DefaultRoute, error) {
 	// The standard library's route table dump; its replacement lives outside it.
 	//lint:ignore SA1019 the module depends on the standard library only
 	//goland:noinspection GoDeprecation -- no standard-library replacement; golang.org/x/net/route would add a dependency

@@ -30,15 +30,18 @@ type Address struct {
 	InterfaceIndex int
 }
 
-// Route is one specific (non-default) entry of the main routing table.
+// Route is one specific (non-default) routing table entry.
 // OnLink routes deliver directly on the interface, without a gateway. An
 // entry without a single output interface (for example a reject or a
 // multipath route) has InterfaceIndex 0.
 type Route struct {
 	Prefix         netip.Prefix
 	InterfaceIndex int
-	OnLink         bool
-	Origin         RouteOrigin
+	// Table is the Linux routing table ID (254 for main), or 0 on
+	// other platforms, which expose a single routing view.
+	Table  uint32
+	OnLink bool
+	Origin RouteOrigin
 }
 
 // RouteOrigin tells how a route was created.
@@ -151,9 +154,15 @@ func compareBool(a, b bool) int {
 func sortRoutes(routes []Route) []Route {
 	slices.SortFunc(routes, func(a, b Route) int {
 		return cmp.Or(a.Prefix.Compare(b.Prefix), cmp.Compare(a.InterfaceIndex, b.InterfaceIndex),
-			compareBool(a.OnLink, b.OnLink), cmp.Compare(a.Origin, b.Origin))
+			cmp.Compare(a.Table, b.Table), compareBool(a.OnLink, b.OnLink), cmp.Compare(a.Origin, b.Origin))
 	})
-	return slices.Compact(routes)
+	return slices.CompactFunc(routes, func(a, b Route) bool {
+		if a.Table == 0 {
+			return a == b
+		}
+		// Keep the conservative OnLink=false when Linux entries disagree.
+		return a.Prefix == b.Prefix && a.InterfaceIndex == b.InterfaceIndex && a.Table == b.Table
+	})
 }
 
 // sortDefaults orders IPv4 before IPv6, then by metric, keeping the

@@ -5,6 +5,7 @@ package netmon
 import (
 	"encoding/binary"
 	"errors"
+	"maps"
 	"net/netip"
 	"slices"
 	"syscall"
@@ -59,7 +60,7 @@ func TestParseRoutesLinux(t *testing.T) {
 		newRoute(v6, 0, main, syscall.RTPROT_STATIC, uni, attr{syscall.RTA_PRIORITY, u32(5)}, attr{syscall.RTA_MULTIPATH, append(
 			rtnexthop(2, attr{syscall.RTA_GATEWAY, ip("fe80::a")}), rtnexthop(4)...)}),
 	}
-	routes, defaults, err := parseRoutes(ms, name)
+	routes, defaults, err := parseRoutes(ms, nil, name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,13 +79,91 @@ func TestParseRoutesLinux(t *testing.T) {
 		t.Errorf("sorted defaults %+v", got)
 	}
 	wantRoutes := []Route{
-		{Prefix: netip.MustParsePrefix("10.0.0.0/8")},
-		{Prefix: netip.MustParsePrefix("10.1.0.0/16"), InterfaceIndex: 2, Origin: OriginStatic},
-		{Prefix: netip.MustParsePrefix("192.168.1.0/24"), InterfaceIndex: 2, OnLink: true, Origin: OriginConnected},
-		{Prefix: netip.MustParsePrefix("2001:db8:1::/64"), InterfaceIndex: 3, OnLink: true, Origin: OriginConnected},
+		{Table: main, Prefix: netip.MustParsePrefix("10.0.0.0/8")},
+		{Table: main, Prefix: netip.MustParsePrefix("10.1.0.0/16"), InterfaceIndex: 2, Origin: OriginStatic},
+		{Table: main, Prefix: netip.MustParsePrefix("192.168.1.0/24"), InterfaceIndex: 2, OnLink: true, Origin: OriginConnected},
+		{Table: main, Prefix: netip.MustParsePrefix("2001:db8:1::/64"), InterfaceIndex: 3, OnLink: true, Origin: OriginConnected},
 	}
 	if got := sortRoutes(routes); !slices.Equal(got, wantRoutes) {
 		t.Errorf("routes\n got %+v\nwant %+v", got, wantRoutes)
+	}
+}
+
+// fib_rule_hdr: family, dst_len, src_len, tos, table, res1, res2, action, flags.
+func newRule(family, table, action byte, as ...attr) syscall.NetlinkMessage {
+	data := append(make([]byte, 12), attrs(as...)...)
+	data[0], data[4], data[7] = family, table, action
+	return syscall.NetlinkMessage{Header: syscall.NlMsghdr{Type: syscall.RTM_NEWRULE}, Data: data}
+}
+
+func TestParseRulesLinux(t *testing.T) {
+	const v4, v6 = syscall.AF_INET, syscall.AF_INET6
+	const lookup, priority, table, mark, src = 1, 6, 15, 10, 2
+	from := newRule(v6, 0, lookup, attr{table, u32(70000)}, attr{src, ip("2001:db8::")}, attr{priority, u32(32765)})
+	from.Data[2] = 32
+	rules := []syscall.NetlinkMessage{
+		newRule(v4, 254, lookup, attr{mark, u32(1)}, attr{priority, u32(5210)}),
+		newRule(v4, 52, lookup, attr{mark, u32(7)}, attr{priority, u32(5270)}),
+		newRule(v4, 52, lookup, attr{priority, u32(50000)}),
+		newRule(v4, 53, lookup, attr{priority, u32(40000)}),
+		newRule(v4, 54, lookup, attr{priority, u32(40001)}),
+		newRule(v4, 55, 2, attr{priority, u32(1)}), // FR_ACT_GOTO
+		newRule(v4, 56, lookup, attr{priority, u32(39999)}),
+		newRule(v4, 57, lookup), // omitted priority means zero
+		newRule(v4, 253, lookup),
+		newRule(v4, 255, lookup),
+		newRule(v4, 0, lookup, attr{priority, u32(40000)}, attr{table, u32(254)}),
+		newRule(v4, 254, lookup, attr{priority, u32(30000)}),
+		from,
+		newRule(v6, 52, lookup, attr{priority, u32(32766)}), // no IPv6 main rule
+		newRule(v6, 53, lookup, attr{priority, u32(32767)}),
+		newRule(syscall.AF_UNSPEC, 58, lookup),
+		{Header: syscall.NlMsghdr{Type: syscall.RTM_NEWRULE}, Data: []byte{v4}},
+		{Header: syscall.NlMsghdr{Type: syscall.NLMSG_DONE}},
+	}
+	got, err := parseRules(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := policyTables{v4: {52: 5270, 56: 39999, 57: 0}, v6: {70000: 32765}}
+	if !maps.EqualFunc(got, want, maps.Equal) {
+		t.Fatalf("tables %v, want %v", got, want)
+	}
+}
+
+func TestPolicyRoutesLinux(t *testing.T) {
+	const v4, v6, main, uni = syscall.AF_INET, syscall.AF_INET6, syscall.RT_TABLE_MAIN, syscall.RTN_UNICAST
+	tables := policyTables{v4: {52: 5270}, v6: {70000: 3000}}
+	dst := attr{syscall.RTA_DST, ip("192.0.2.0")}
+	oif := attr{syscall.RTA_OIF, u32(2)}
+	ms := []syscall.NetlinkMessage{
+		newRoute(v4, 24, main, 0, uni, dst, oif),
+		newRoute(v4, 24, 52, 0, uni, dst, oif),
+		newRoute(v4, 24, 52, syscall.RTPROT_STATIC, uni, dst, oif, attr{syscall.RTA_GATEWAY, ip("198.51.100.1")}),
+		newRoute(v4, 24, 52, 0, uni, dst, attr{syscall.RTA_OIF, u32(3)}),
+		newRoute(v4, 0, 52, 0, uni, oif),
+		newRoute(v4, 24, 52, 0, syscall.RTN_THROW, dst),
+		newRoute(v4, 24, 52, 0, syscall.RTN_UNREACHABLE, dst),
+		newRoute(v4, 24, main, 0, uni, dst, oif, attr{syscall.RTA_TABLE, u32(70000)}),
+		newRoute(v6, 64, 52, 0, uni, attr{syscall.RTA_DST, ip("2001:db8::")}, oif),
+		newRoute(v6, 64, main, 0, uni, attr{syscall.RTA_DST, ip("2001:db8::")}, oif, attr{syscall.RTA_TABLE, u32(70000)}),
+	}
+	routes, defaults, err := parseRoutes(ms, tables, func(int) string { return "eth0" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defaults) != 0 {
+		t.Errorf("policy default routes %+v", defaults)
+	}
+	prefix := netip.MustParsePrefix("192.0.2.0/24")
+	want := []Route{
+		{Prefix: prefix, InterfaceIndex: 2, Table: 52, Origin: OriginStatic},
+		{Prefix: prefix, InterfaceIndex: 2, Table: main, OnLink: true},
+		{Prefix: prefix, InterfaceIndex: 3, Table: 52, OnLink: true},
+		{Prefix: netip.MustParsePrefix("2001:db8::/64"), InterfaceIndex: 2, Table: 70000, OnLink: true},
+	}
+	if got := sortRoutes(routes); !slices.Equal(got, want) {
+		t.Errorf("routes\n got %+v\nwant %+v", got, want)
 	}
 }
 

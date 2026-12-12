@@ -4,4 +4,4 @@ package netmon
 
 import "errors"
 
-func readRoutes() ([]Route, []DefaultRoute, error) { return nil, nil, errors.ErrUnsupported }
+func readRoutes(_ bool) ([]Route, []DefaultRoute, error) { return nil, nil, errors.ErrUnsupported }

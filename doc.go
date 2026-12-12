@@ -9,9 +9,11 @@
 //
 // State: Interfaces lists the interfaces, also where the system refuses
 // the standard library's listing (Android 11 and later); Lookup returns the
-// path the host selects for a destination, Addresses and AddressDetails the assigned addresses (the latter with
-// lifetimes and origin), Routes the specific routes of the main table, and
-// DefaultRoutes and Egresses the default routes and their interfaces.
+// path the host selects for a destination. Addresses and AddressDetails list
+// assigned addresses (the latter with lifetimes and origin). Routes lists
+// specific routes, including those from Linux policy tables consulted before
+// main. DefaultRoutes and Egresses report main-table defaults and their
+// interfaces.
 //
 // Sockets: BindInterface and Mark return net.Dialer controls that send
 // through a chosen interface or set a firewall mark; JoinControls chains
