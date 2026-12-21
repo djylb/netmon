@@ -16,7 +16,8 @@ type WatchOptions struct {
 	// Clock supplies the time; nil means the system clock.
 	Clock timeshim.Clock
 	// Kick adds the caller's own triggers, for state that the host's
-	// notifications do not cover.
+	// notifications do not cover. Closing it disables this trigger;
+	// notifications, deadlines and polling continue.
 	Kick <-chan struct{}
 	// InterfaceRemoved is passed to Notify.
 	InterfaceRemoved func(index int)
@@ -82,6 +83,7 @@ func watch(ctx context.Context, opts WatchOptions, changed <-chan struct{}, chec
 	defer ticker.Stop()
 	deadline := timeshim.NewTimer(clk, poll)
 	defer deadline.Stop()
+	kick := opts.Kick
 	for {
 		var due <-chan time.Time
 		if !next.IsZero() {
@@ -95,8 +97,19 @@ func watch(ctx context.Context, opts WatchOptions, changed <-chan struct{}, chec
 			return
 		case <-ticker.C:
 		case <-due:
-		case <-changed:
-		case <-opts.Kick:
+		case _, open := <-changed:
+			if !open {
+				changed = nil
+				continue
+			}
+		case _, open := <-kick:
+			if !open {
+				kick = nil
+				continue
+			}
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		prev := now
 		now = clk.Now()
