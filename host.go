@@ -25,6 +25,9 @@ type LookupOptions struct {
 // next hop and source address. It returns the zero Path and no error when
 // there is no route. The zone of a link-local dst selects its interface.
 // ctx bounds the source probe.
+//
+// Linux, macOS and Windows report the whole path; other systems only the
+// source address.
 func Lookup(ctx context.Context, dst netip.Addr, opts LookupOptions) (Path, error) {
 	if err := ctx.Err(); err != nil {
 		return Path{}, err
@@ -188,10 +191,11 @@ func Egresses() ([]string, error) {
 	return slices.Compact(out), nil
 }
 
-// AddressDetails lists the addresses of ifaces (every interface when
-// ifaces is nil, as Interfaces lists them) with their lifetimes and origin, as far as the platform
-// reports them; remaining lifetimes are converted to deadlines relative
-// to now. The order is that of Addresses.
+// AddressDetails lists the addresses of ifaces (every interface when ifaces
+// is nil, as Interfaces lists them) with their lifetimes and origin, as far
+// as the platform reports them; remaining lifetimes are converted to
+// deadlines relative to now. The order is that of Addresses. It is available
+// on Linux, macOS and Windows.
 func AddressDetails(now time.Time, ifaces []net.Interface) ([]AddressInfo, error) {
 	if ifaces == nil {
 		var err error
