@@ -1,3 +1,16 @@
 .idea/
 .DS_Store
 *.test
+.vscode/
+.env
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.out
+coverage.*
+*.coverprofile
+profile.cov
+go.work
+go.work.sum
