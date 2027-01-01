@@ -70,7 +70,8 @@ type mibRoute struct {
 	_        [12]byte // site prefix length, padding and lifetimes
 	metric   uint32
 	protocol uint32
-	_        [12]byte
+	loopback uint8
+	_        [11]byte
 }
 
 func lookup(ctx context.Context, dst netip.Addr, zone int, opts LookupOptions) (Path, error) {
@@ -239,6 +240,7 @@ func parseRoutes(rows []mibRoute, adapters map[uint64]adapter, ifaces []net.Inte
 			names[ifc.Index] = ifc.Name
 		}
 	}
+	markLocal(rows)
 	var routes []Route
 	var defaults []DefaultRoute
 	for i := range rows {
@@ -268,6 +270,36 @@ const (
 	ipProtoLocal   = 2 // MIB_IPPROTO_LOCAL
 	ipProtoNetMgmt = 3 // MIB_IPPROTO_NETMGMT
 )
+
+// connectedMetric is the metric of a route Windows adds for an address.
+const connectedMetric = 256
+
+// markLocal gives the routes Windows added for its addresses the protocol
+// that newer versions report. Windows 7 reports NETMGMT for every route and
+// marks only the host and broadcast entries, as loopback ones. Newer versions
+// always have a local entry, at least of the loopback interface.
+func markLocal(rows []mibRoute) {
+	if slices.ContainsFunc(rows, func(r mibRoute) bool { return r.protocol == ipProtoLocal }) {
+		return
+	}
+	hosts := make(map[uint32][]netip.Addr)
+	for i := range rows {
+		if row := &rows[i]; row.loopback != 0 {
+			row.protocol = ipProtoLocal
+			hosts[row.index] = append(hosts[row.index], row.dst.addr())
+		}
+	}
+	for i := range rows {
+		row := &rows[i]
+		dst := row.dst.addr()
+		if row.loopback != 0 || row.bits == 0 || row.metric != connectedMetric || !dst.IsValid() || !row.nextHop.addr().IsUnspecified() {
+			continue
+		}
+		if slices.ContainsFunc(hosts[row.index], netip.PrefixFrom(dst, int(row.bits)).Contains) {
+			row.protocol = ipProtoLocal
+		}
+	}
+}
 
 // mainRoute reports whether a row belongs to what other platforms keep in
 // their main table: not loopback, multicast or broadcast entries, not the

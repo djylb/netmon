@@ -68,6 +68,81 @@ func TestParseRoutesWindows(t *testing.T) {
 	}
 }
 
+// Windows 7 reports the routes of its own addresses as NETMGMT ones.
+func TestParseRoutesWindows7(t *testing.T) {
+	route := func(index uint32, dst string, bits uint8, hop string, metric uint32, loopback uint8) mibRoute {
+		return mibRoute{luid: uint64(index), index: index, metric: metric, bits: bits, protocol: ipProtoNetMgmt, loopback: loopback,
+			dst: toSockaddr(netip.MustParseAddr(dst)), nextHop: toSockaddr(netip.MustParseAddr(hop))}
+	}
+	rows := []mibRoute{
+		route(1, "127.0.0.0", 8, "0.0.0.0", 256, 0),
+		route(1, "127.0.0.1", 32, "0.0.0.0", 256, 1),
+		route(5, "192.0.2.0", 24, "0.0.0.0", 256, 0), // connected
+		route(5, "192.0.2.17", 32, "0.0.0.0", 256, 1),
+		route(5, "192.0.2.255", 32, "0.0.0.0", 256, 1),
+		route(5, "224.0.0.0", 4, "0.0.0.0", 256, 0),
+		route(5, "2001:db8::", 64, "::", 256, 0), // connected
+		route(5, "2001:db8::5", 128, "::", 256, 1),
+		route(5, "192.0.0.0", 16, "0.0.0.0", 1, 0),      // static and on-link
+		route(5, "198.51.100.0", 24, "0.0.0.0", 256, 0), // static, without an address
+		route(5, "10.0.0.0", 8, "192.0.2.254", 256, 0),
+		route(7, "192.0.2.0", 24, "0.0.0.0", 256, 0), // the address is on another interface
+	}
+	routes, _ := parseRoutes(rows, nil, []net.Interface{
+		{Index: 1, Name: "Loopback", Flags: net.FlagUp | net.FlagLoopback},
+		{Index: 5, Name: "Ethernet", Flags: net.FlagUp},
+		{Index: 7, Name: "Ethernet 2", Flags: net.FlagUp},
+	})
+	want := sortRoutes([]Route{
+		{Prefix: netip.MustParsePrefix("192.0.2.0/24"), InterfaceIndex: 5, OnLink: true, Origin: OriginConnected},
+		{Prefix: netip.MustParsePrefix("2001:db8::/64"), InterfaceIndex: 5, OnLink: true, Origin: OriginConnected},
+		{Prefix: netip.MustParsePrefix("192.0.0.0/16"), InterfaceIndex: 5, OnLink: true, Origin: OriginStatic},
+		{Prefix: netip.MustParsePrefix("198.51.100.0/24"), InterfaceIndex: 5, OnLink: true, Origin: OriginStatic},
+		{Prefix: netip.MustParsePrefix("10.0.0.0/8"), InterfaceIndex: 5, Origin: OriginStatic},
+		{Prefix: netip.MustParsePrefix("192.0.2.0/24"), InterfaceIndex: 7, OnLink: true, Origin: OriginStatic},
+	})
+	if got := sortRoutes(routes); !slices.Equal(got, want) {
+		t.Errorf("routes\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestConnectedRoutesWindows(t *testing.T) {
+	routes, _, err := readRoutes(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range addrs {
+			p, err := netip.ParsePrefix(a.String())
+			if err != nil || !p.Addr().Is4() || p.Bits() == 32 {
+				continue
+			}
+			for _, r := range routes {
+				if r.InterfaceIndex != ifc.Index {
+					continue
+				}
+				if r.Prefix == netip.PrefixFrom(p.Addr(), 32) {
+					t.Errorf("the address %v is listed as a route", r)
+				}
+				if r.Prefix == p.Masked() && r.Origin != OriginConnected {
+					t.Errorf("connected route %+v", r)
+				}
+			}
+		}
+	}
+}
+
 func TestParseAddressesWindows(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	row := func(addr string, bits uint8, index, origin, dad, preferred, valid uint32) mibUnicast {
